@@ -1,4 +1,4 @@
-﻿# HANDOFF
+# HANDOFF
 
 Everything a brand-new chat with zero memory needs to continue JebCom. Read `PLAN.md` first (the full original spec), then this file. Update this file and commit at the end of every phase.
 
@@ -77,7 +77,7 @@ Not created yet (per the PLAN.md layout): `events.py`, `callouts.py`, `prices.py
 8. **Mock mode is the default**, and the dashboard works with no API key and no KSP. Settings changes are saved to the gitignored `config.yaml`.
 9. **Look and feel.** Gunmetal panels with CSS rivets, KSP-like orange and green, Exo 2 (UI) and Share Tech Mono (numbers) bundled offline with OFL texts. Navball, altimeter tape, staging stack are original canvas/DOM drawings. No official KSP art, logos, Kerbal likenesses, or sounds. Persona, Mute, and the LLM/voice panel are disabled placeholders.
 10. **Port 7865**, bound to 127.0.0.1 (DistillStudio uses 7861).
-11. **Git:** repo initialized locally on `main`. Commits use the author "JebCom Dev <jebcom@localhost>" passed with `git -c`, because no git identity is configured and Noah's global config must not be changed. `config.yaml`, `voices/`, `data/`, `.venv/` are gitignored. There is **no remote configured yet** (see Known issues).
+11. **Git:** repo initialized locally on `main`. Commits use the author "JebCom Dev <jebcom@localhost>" passed with `git -c`, because no git identity is configured and Noah's global config must not be changed. `config.yaml`, `voices/`, `data/`, `.venv/` are gitignored. Remote: `origin` = https://github.com/cherubuffs-ops/JebCom.git, branch `main` (pushed). Ask before pushing anywhere else.
 
 ### Live-test fixes (found on Noah's first real flight; all fixed in `jebcom/telemetry.py`, UI untouched)
 
@@ -130,7 +130,6 @@ Max Q: "Max Kyoo"
 
 - **Rename the "LIQUID FUEL" label to "FUEL".** The number is liquid + solid propellant now. Change the label in `web/index.html` (and any text in `web/app.js`); consider renaming the field `liquid_fuel_pct` to `fuel_pct` in `telemetry.py`, `make_fixtures.py` (regenerate fixtures), `tests/`, and `web/app.js` in one small change. Do this when the UI is next touched, or when Noah asks.
 - **Layout gaps.** The grid leaves empty space under the left-column Telemetry panel (the right column is taller), and the Mission Log, Telemetry Source and Voice & AI panels are placeholder-sized. Revisit when the Mission Log gets real content in Phase 2. Minimum content width is ~640 px for the left column. Cosmetic only.
-- **No git remote yet.** The repo is local only; "push" cannot work until Noah picks a remote (the `share` or `new-repo` skills can create a Cursor-hosted one; GitHub is the alternative). Ask before creating anything online.
 - No server-side telemetry loop: the snapshot is only read inside the `/ws` handler (once per connected browser). Phase 2 must add one (below).
 - Mock playback uses the wall clock and keeps running with no browser; Restart, scenario change, and mode change reset it. `Telemetry.t` is universal time for kRPC but seconds-from-start for mock.
 - Live adapter: when the vessel disappears (destroyed, scene change) it sets the snapshot to `None` and shows "Connected, but no vessel found". The Phase 2 detector must handle `None` (that is the "vessel object disappears mid-flight" crash case).

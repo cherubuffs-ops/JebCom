@@ -1,4 +1,4 @@
-# HANDOFF
+﻿# HANDOFF
 
 Developer notes for whoever (human or AI chat) works on JebCom next. Read `PLAN.md` first: it is the full original spec. This file says what is built, what we decided, and what to do next. Update it at the end of every phase.
 
@@ -9,7 +9,7 @@ Owner: Noah (not a coder; pastes work into Cursor, cannot debug vague errors). W
 | Phase | State |
 |---|---|
 | 0. Skeleton + `tools/krpc_ping.py` | Built. `setup.bat` confirmed working by Noah. Ping script against real KSP: not explicitly confirmed. |
-| 1. Telemetry dashboard + mock mode | Built and tested in mock mode by the agent (browser screenshots, 7 pytest tests). **Noah has not yet confirmed it.** Live kRPC mode is untested against real KSP. |
+| 1. Telemetry dashboard + mock mode | Built. Mock mode tested by agent; Noah confirmed the GUI and a live kRPC connection. Live-test bugs (speeds, fuel, stage number, altitude) fixed, see decisions 13-17; Noah has not yet re-confirmed the fixes. |
 | 2. Event detection | **Next.** See "Phase 2 plan" below. |
 | 3 to 6 | Not started. |
 
@@ -29,6 +29,16 @@ Do not start Phase 2 until Noah confirms Phase 1 (or tells you to go ahead).
 10. **Look and feel.** Gunmetal panels with CSS rivets, orange and green accents, Exo 2 (UI) and Share Tech Mono (numbers), bundled in `web/fonts/` with their OFL texts. Navball, altimeter tape and staging stack are original canvas/DOM drawings. No official KSP art, logos, Kerbal likenesses or sounds. Persona, Mute, and LLM/voice controls are shown disabled as placeholders for later phases.
 11. **Port 7865** (not DistillStudio's 7861), bound to 127.0.0.1.
 12. **Git:** the folder was not a git repo; it was initialized when this handoff was written. `config.yaml`, `voices/`, `data/`, `.venv/` are gitignored. Never commit API keys, voice models, mission logs, or telemetry.
+
+### Live-test fixes (Phase 1 follow-up, verified against real KSP 1.12.5 + kRPC 0.8.0)
+
+Noah's first live flight exposed five problems. All fixed in `jebcom/telemetry.py` (UI untouched) and covered by `tests/test_krpc_adapter.py`, which uses fake kRPC objects that mimic the documented behavior.
+
+13. **Speeds read 0.** `vessel.flight()` defaults to the vessel's own surface frame, which moves with the ship (the 0.8.0 docs say speeds there "will be zero"). Speed, horizontal speed and vertical speed now come from `vessel.flight(body.reference_frame)`. Altitude, g, Q, pitch/heading/roll still use the default flight object. Streams are rebuilt if the body (sphere of influence) changes.
+14. **Fuel read only `LiquidFuel`.** `SolidFuel` is a separate resource, so a solid-booster stage showed 0% and the liquid upper stage showed 100%, and the vessel total sat at 100% while boosters burned. Fuel is now `LiquidFuel + SolidFuel` (Oxidizer is skipped; it tracks liquid fuel). Per-stage fuel iterates `vessel.decouple_stages` (each `Stage` has `.number` and `.resources(cumulative=False)`) instead of guessing stage indices with `decouple_stage_at`; stages with no fuel capacity are not listed. Fuel streams are rebuilt whenever `control.current_stage` changes, because staging removes parts. NOTE: the `liquid_fuel_pct` field (and the "LIQUID FUEL" label in the UI) now means liquid + solid propellant remaining. Rename the field/label when the UI is next touched.
+15. **Stage number off by one.** kRPC's `control.current_stage` read 6 on the pad while KSP's counter showed 5 (the docs claim they match; the live test did not). `Telemetry.current_stage` is now `max(raw - 1, 0)`, via `ksp_stage_number()`. The mock fixtures already use KSP-style numbers, so they are unchanged. Per-stage fuel entries use the decouple stage's own number; the UI highlights the entry equal to `current_stage`.
+16. **Altitude 83 m vs KSP's 95 m on the pad.** `Flight.mean_altitude` is measured at the vessel's center of mass; KSP's altimeter follows the root part (command pod / probe core), which sits ~11 m above the center of mass when upright. Verified with `tools/krpc_probe.py`: root-part altitude minus center-of-mass altitude was 11.4 m, then 3.3 m as the ship tilted. `Telemetry.mean_altitude` is therefore now the root part's altitude: `|root.position(body.reference_frame)| - body.equatorial_radius`. If the root part cannot be read it falls back to the real `mean_altitude`. The field name is unchanged on purpose. Not yet compared against KSP's number by eye after the fix; ask Noah to confirm.
+17. **Diagnostic tool:** `tools/krpc_probe.py` prints raw vs displayed stage, speed in both frames, the three altitude candidates, and every decouple stage's fuel. Run it whenever a live number disagrees with KSP.
 
 ### Kokoro / voice notes (Phase 4; only the downloads exist today)
 
@@ -64,7 +74,9 @@ fixtures/mock_launch.json  801 rows, 0.5 s step, 400 s orbital launch.
 fixtures/mock_crash.json   227 rows, 113 s ascent, engine cut, tumble, hard impact.
 tools/krpc_ping.py       Phase 0 connection test (prints version + vessel + altitude for 10 s).
 tools/make_fixtures.py   Regenerates and validates both fixtures.
+tools/krpc_probe.py      Read-only diagnostic: compares kRPC values with what KSP shows (stage, speed frames, altitude, per-stage fuel).
 tests/test_telemetry.py  7 tests: fixtures valid, launch story, crash ends landed, bad rows rejected, interpolation, mock replay.
+tests/test_krpc_adapter.py  9 tests with fake kRPC objects: speed frame, KSP stage number, solid+liquid fuel per stage, root-part altitude and its fallback, stream cleanup.
 voices/ data/            Gitignored. Kokoro models; logs and (later) mission files.
 ```
 
@@ -74,7 +86,7 @@ Not created yet (per PLAN.md layout): `events.py`, `callouts.py`, `prices.py`, `
 
 - Setup (once): double-click `setup.bat`.
 - Run: double-click `run.bat`, browser opens at http://127.0.0.1:7865. Mock mode is default.
-- Tests: `.\.venv\Scripts\python.exe -m pytest -q` (7 pass).
+- Tests: `.\.venv\Scripts\python.exe -m pytest -q` (16 pass).
 - kRPC ping: `.\.venv\Scripts\python.exe tools\krpc_ping.py` with KSP on the pad and the kRPC TCP/IP server green on port 50000.
 - Regenerate fixtures: `.\.venv\Scripts\python.exe tools\make_fixtures.py`.
 - Manual dev server: `.\.venv\Scripts\python.exe -m uvicorn jebcom.app:app --host 127.0.0.1 --port 7865`. If you start one for testing, stop it afterwards (it holds port 7865).

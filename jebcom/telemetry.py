@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
+import traceback
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
@@ -167,6 +169,186 @@ def _lerp_angle(a: float, b: float, frac: float) -> float:
     return a + diff * frac
 
 
+# ---------------------------------------------------------------- kRPC stream helpers
+#
+# These are plain functions (not methods) so tests can drive them with fake kRPC objects.
+#
+# Facts verified against the kRPC 0.8.0 docs (December 2026):
+#   * vessel.flight() defaults to the vessel's *surface reference frame*, which moves with the
+#     vessel, so speed / horizontal_speed / vertical_speed read 0 there. For speeds relative to the
+#     ground, pass the body's reference frame: vessel.flight(vessel.orbit.body.reference_frame).
+#   * SolidFuel is a separate resource from LiquidFuel. Boosters hold SolidFuel, so reading only
+#     LiquidFuel shows 0% for a solid stage and a full tank for later liquid stages.
+#   * Vessel.decouple_stages lists the decouple stages (each Stage has .number and
+#     .resources(cumulative=False)).
+
+FUEL_RESOURCES = ("LiquidFuel", "SolidFuel")
+
+
+def ksp_stage_number(raw_current_stage) -> int:
+    """The stage number KSP's stage counter displays.
+
+    kRPC's `control.current_stage` read one higher than the number shown in KSP in a live test
+    (6 on the pad while KSP showed 5), so we subtract one and never go below 0.
+    """
+    return max(int(raw_current_stage) - 1, 0)
+
+
+def percent(amount: float, maximum: float) -> float:
+    """Percent remaining, clamped to 0..100. 0 if there is no capacity."""
+    if maximum <= 0:
+        return 0.0
+    return round(max(0.0, min(100.0, 100.0 * amount / maximum)), 1)
+
+
+class FuelStreams:
+    """Streams for vessel-wide and per-decouple-stage fuel (liquid + solid)."""
+
+    def __init__(self):
+        self.raw_stage = None
+        self.total_amounts: list = []
+        self.total_max = 0.0
+        self.stages: list = []   # (stage_number, [amount streams], max_amount)
+        self.altitude_fn = None  # returns the root part's altitude above sea level, or None
+        self._all: list = []
+
+    def track(self, stream):
+        self._all.append(stream)
+        return stream
+
+    def close(self):
+        for st in self._all:
+            try:
+                st.remove()
+            except Exception:  # noqa: BLE001 - already gone is fine
+                pass
+        self._all = []
+
+    def total_pct(self) -> float:
+        return percent(sum(a() for a in self.total_amounts), self.total_max)
+
+    def stage_pcts(self) -> list:
+        out = []
+        for number, amounts, mx in self.stages:
+            out.append([number, percent(sum(a() for a in amounts), mx)])
+        return out
+
+
+def build_core_streams(conn, vessel, body, rate: float) -> dict:
+    """Everything except fuel. Speeds use the body's frame so they are real surface speeds."""
+    flight = vessel.flight()  # default frame is fine for altitude, g, Q, pitch/heading/roll
+    surface_flight = vessel.flight(body.reference_frame)  # speeds relative to the ground
+    orbit = vessel.orbit
+    control = vessel.control
+
+    def add(obj, attr):
+        st = conn.add_stream(getattr, obj, attr)
+        st.rate = rate
+        return st
+
+    return {
+        "ut": add(conn.space_center, "ut"),
+        "name": add(vessel, "name"),
+        "situation": add(vessel, "situation"),
+        "available_thrust": add(vessel, "available_thrust"),
+        "mean_altitude": add(flight, "mean_altitude"),
+        "surface_altitude": add(flight, "surface_altitude"),
+        "g_force": add(flight, "g_force"),
+        "dynamic_pressure": add(flight, "dynamic_pressure"),
+        "atmosphere_density": add(flight, "atmosphere_density"),
+        "pitch": add(flight, "pitch"),
+        "heading": add(flight, "heading"),
+        "roll": add(flight, "roll"),
+        "speed": add(surface_flight, "speed"),
+        "horizontal_speed": add(surface_flight, "horizontal_speed"),
+        "vertical_speed": add(surface_flight, "vertical_speed"),
+        "apoapsis_altitude": add(orbit, "apoapsis_altitude"),
+        "periapsis_altitude": add(orbit, "periapsis_altitude"),
+        "throttle": add(control, "throttle"),
+        "current_stage": add(control, "current_stage"),
+    }
+
+
+def build_fuel_streams(conn, vessel, body, raw_stage: int, rate: float) -> FuelStreams:
+    """Fuel + altimeter streams. Rebuilt whenever the stage changes, because staging removes parts
+    (and can change which part is the vessel's root)."""
+    fs = FuelStreams()
+    fs.raw_stage = raw_stage
+
+    # KSP's altimeter reads the altitude of the vessel's root part (the command pod / probe core),
+    # while kRPC's Flight.mean_altitude is measured at the center of mass. A live test showed 83 m
+    # (kRPC) vs 95 m (KSP) on the pad, and the root part measured ~11 m above the center of mass.
+    # Altitude = distance from the body's center minus the body's radius, which does not depend on
+    # which way the body-fixed frame is rotated.
+    try:
+        pos = fs.track(conn.add_stream(vessel.parts.root.position, body.reference_frame))
+        pos.rate = rate
+        radius = float(body.equatorial_radius)
+        fs.altitude_fn = lambda: math.sqrt(sum(c * c for c in pos())) - radius
+    except Exception:  # noqa: BLE001 - fall back to mean_altitude (center of mass)
+        fs.altitude_fn = None
+
+    def amount_stream(res, name):
+        st = fs.track(conn.add_stream(res.amount, name))
+        st.rate = rate
+        return st
+
+    res = vessel.resources
+    names = [n for n in FUEL_RESOURCES if n in res.names]
+    fs.total_amounts = [amount_stream(res, n) for n in names]
+    fs.total_max = sum(res.max(n) for n in names)
+
+    for stage in vessel.decouple_stages:
+        try:
+            r = stage.resources(cumulative=False)
+            present = [n for n in FUEL_RESOURCES if n in r.names]
+            mx = sum(r.max(n) for n in present)
+            if mx <= 0:
+                continue  # no fuel assigned to this stage (decouplers, fairings...)
+            fs.stages.append((stage.number, [amount_stream(r, n) for n in present], mx))
+        except Exception:  # noqa: BLE001 - skip a stage we cannot read
+            continue
+    fs.stages.sort(key=lambda s: -s[0])
+    return fs
+
+
+def read_telemetry(core: dict, fuel: FuelStreams, body_name: str, atm_depth: float) -> Telemetry:
+    s = {k: v() for k, v in core.items()}
+    sit = s["situation"]
+    altitude = s["mean_altitude"]  # center-of-mass altitude, used only if the root part is unreadable
+    if fuel.altitude_fn is not None:
+        try:
+            altitude = fuel.altitude_fn()
+        except Exception:  # noqa: BLE001
+            pass
+    s["mean_altitude"] = altitude
+    return Telemetry(
+        t=s["ut"],
+        vessel_name=s["name"],
+        situation=getattr(sit, "name", str(sit)).lower(),
+        body=body_name,
+        mean_altitude=s["mean_altitude"],
+        surface_altitude=s["surface_altitude"],
+        speed=s["speed"],
+        horizontal_speed=s["horizontal_speed"],
+        vertical_speed=s["vertical_speed"],
+        g_force=s["g_force"],
+        dynamic_pressure=s["dynamic_pressure"],
+        atmosphere_density=s["atmosphere_density"],
+        apoapsis_altitude=s["apoapsis_altitude"],
+        periapsis_altitude=s["periapsis_altitude"],
+        atmosphere_depth=atm_depth,
+        throttle=s["throttle"],
+        current_stage=ksp_stage_number(s["current_stage"]),
+        available_thrust=s["available_thrust"],
+        liquid_fuel_pct=fuel.total_pct(),
+        stage_fuels=fuel.stage_pcts(),
+        pitch=s["pitch"],
+        heading=s["heading"],
+        roll=s["roll"],
+    )
+
+
 # ---------------------------------------------------------------- kRPC adapter
 
 class KrpcAdapter:
@@ -237,11 +419,16 @@ class KrpcAdapter:
 
     def _collect(self, conn):
         vessel = None
-        streams: dict[str, Any] = {}
-        stage_streams: list = []
+        body = None
+        core: dict[str, Any] = {}
+        fuel: Optional[FuelStreams] = None
         body_name, atm_depth = "Kerbin", 70000.0
         last_check = 0.0
         interval = 1.0 / self.RATE_HZ
+
+        def drop_fuel():
+            if fuel is not None:
+                fuel.close()
 
         while not self._stop.is_set():
             loop_start = time.monotonic()
@@ -252,126 +439,49 @@ class KrpcAdapter:
                 conn.krpc.get_status()
                 try:
                     active = conn.space_center.active_vessel
+                    active_body = active.orbit.body if active is not None else None
                 except Exception:  # noqa: BLE001 - not in a flight scene
-                    active = None
-                if active is None:
+                    active, active_body = None, None
+                if active is None or active_body is None:
                     self._set(None)
                     self._on_status(
                         connected=True,
                         message="Connected, but no vessel found. Load a flight scene (the launch pad counts).",
                     )
                     vessel = None
+                    drop_fuel()
+                    fuel = None
                     time.sleep(0.5)
                     continue
-                if vessel is None or active != vessel:
-                    vessel = active
-                    streams, stage_streams = self._build_streams(conn, vessel)
+                # New vessel, or we changed sphere of influence: the speed frame must follow the body.
+                if vessel is None or active != vessel or body is None or active_body != body:
+                    vessel, body = active, active_body
+                    drop_fuel()
+                    fuel = None
+                    core = build_core_streams(conn, vessel, body, self.RATE_HZ)
                     self._on_status(connected=True, message="Connected to kRPC")
                 try:
-                    body = vessel.orbit.body
                     body_name, atm_depth = body.name, float(body.atmosphere_depth)
                 except Exception:  # noqa: BLE001
                     pass
 
             try:
-                s = {k: v() for k, v in streams.items()}
-                sit = s["situation"]
-                stage_fuels = []
-                for stage_no, amt_s, max_s in stage_streams:
-                    mx = max_s()
-                    stage_fuels.append([stage_no, round(100.0 * amt_s() / mx, 1) if mx > 0 else 0.0])
-                lf_max = s["lf_max"]
-                tel = Telemetry(
-                    t=s["ut"],
-                    vessel_name=s["name"],
-                    situation=getattr(sit, "name", str(sit)).lower(),
-                    body=body_name,
-                    mean_altitude=s["mean_altitude"],
-                    surface_altitude=s["surface_altitude"],
-                    speed=s["speed"],
-                    horizontal_speed=s["horizontal_speed"],
-                    vertical_speed=s["vertical_speed"],
-                    g_force=s["g_force"],
-                    dynamic_pressure=s["dynamic_pressure"],
-                    atmosphere_density=s["atmosphere_density"],
-                    apoapsis_altitude=s["apoapsis_altitude"],
-                    periapsis_altitude=s["periapsis_altitude"],
-                    atmosphere_depth=atm_depth,
-                    throttle=s["throttle"],
-                    current_stage=int(s["current_stage"]),
-                    available_thrust=s["available_thrust"],
-                    liquid_fuel_pct=round(100.0 * s["lf_amount"] / lf_max, 1) if lf_max > 0 else 0.0,
-                    stage_fuels=stage_fuels,
-                    pitch=s["pitch"],
-                    heading=s["heading"],
-                    roll=s["roll"],
-                )
-                self._set(tel)
+                raw_stage = int(core["current_stage"]())
+                if fuel is None or raw_stage != fuel.raw_stage:
+                    # Staging removes parts, so rebuild the per-stage fuel streams.
+                    drop_fuel()
+                    fuel = build_fuel_streams(conn, vessel, body, raw_stage, self.RATE_HZ)
+                self._set(read_telemetry(core, fuel, body_name, atm_depth))
             except Exception:
                 # Vessel probably destroyed or scene changed. Drop it and look again
                 # (the check above re-raises if the connection itself is gone).
+                log.warning("Telemetry read failed:\n%s", traceback.format_exc())
                 vessel = None
                 self._set(None)
 
             rest = interval - (time.monotonic() - loop_start)
             if rest > 0:
                 time.sleep(rest)
-
-    def _build_streams(self, conn, vessel):
-        flight = vessel.flight()
-        orbit = vessel.orbit
-        control = vessel.control
-        resources = vessel.resources
-
-        def add(obj, attr):
-            st = conn.add_stream(getattr, obj, attr)
-            st.rate = self.RATE_HZ
-            return st
-
-        streams = {
-            "ut": add(conn.space_center, "ut"),
-            "name": add(vessel, "name"),
-            "situation": add(vessel, "situation"),
-            "available_thrust": add(vessel, "available_thrust"),
-            "mean_altitude": add(flight, "mean_altitude"),
-            "surface_altitude": add(flight, "surface_altitude"),
-            "speed": add(flight, "speed"),
-            "horizontal_speed": add(flight, "horizontal_speed"),
-            "vertical_speed": add(flight, "vertical_speed"),
-            "g_force": add(flight, "g_force"),
-            "dynamic_pressure": add(flight, "dynamic_pressure"),
-            "atmosphere_density": add(flight, "atmosphere_density"),
-            "pitch": add(flight, "pitch"),
-            "heading": add(flight, "heading"),
-            "roll": add(flight, "roll"),
-            "apoapsis_altitude": add(orbit, "apoapsis_altitude"),
-            "periapsis_altitude": add(orbit, "periapsis_altitude"),
-            "throttle": add(control, "throttle"),
-            "current_stage": add(control, "current_stage"),
-        }
-        lf_amount = conn.add_stream(resources.amount, "LiquidFuel")
-        lf_max = conn.add_stream(resources.max, "LiquidFuel")
-        lf_amount.rate = lf_max.rate = self.RATE_HZ
-        streams["lf_amount"] = lf_amount
-        streams["lf_max"] = lf_max
-
-        # Per-stage liquid fuel, using the 0.8.0 API from the official launch tutorial:
-        # vessel.decouple_stage_at(stage).resources(cumulative=False)
-        stage_streams = []
-        try:
-            top = int(control.current_stage)
-            for n in range(top, -1, -1):
-                try:
-                    res = vessel.decouple_stage_at(stage=n).resources(cumulative=False)
-                    a = conn.add_stream(res.amount, "LiquidFuel")
-                    m = conn.add_stream(res.max, "LiquidFuel")
-                    a.rate = m.rate = self.RATE_HZ
-                    stage_streams.append((n, a, m))
-                except Exception:  # noqa: BLE001 - that stage has no parts; skip it
-                    continue
-        except Exception:  # noqa: BLE001
-            pass
-        return streams, stage_streams
 
 
 def _friendly_krpc_error(exc: Exception, address: str, port: int) -> str:

@@ -87,6 +87,7 @@ Not created yet (per PLAN.md layout): `events.py`, `callouts.py`, `prices.py`, `
 - The telemetry snapshot is only read inside the `/ws` handler (once per connected browser). **There is no server-side loop yet.** Phase 2 must add one (see below), or events will be missed or duplicated when zero or several browsers are open.
 - Mock playback clock is wall-clock based and keeps running with no browser; "Restart" resets it. Switching scenario or mode restarts it.
 - No favicon (harmless 404). `web/screenshot.png` does not exist yet (README references it as a placeholder).
+- Fixed: `run.bat` originally contained a leftover "dashboard not built yet" message whose `)` broke the batch syntax inside an `if (...)` block, so double-clicking it did nothing. Lesson: never put `(` or `)` in `echo` text inside a batch `if` block. Always test `.bat` files with `cmd /c run.bat`, not just the Python behind them.
 - `run.bat` opens the browser immediately; if the server is slow to start the page may need a refresh.
 - `requirements.txt` only pins `krpc` and `kokoro-onnx`; others float. Pin them (`uv pip freeze`) when things are stable.
 - Peak Q in the crash fixture is 75 kPa (fast fall); fine for tests but not realistic.

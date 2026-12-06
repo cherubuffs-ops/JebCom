@@ -8,14 +8,10 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-if not exist "jebcom\app.py" (
-    echo The dashboard is not built yet (it arrives in Phase 1).
-    echo For now, test the kRPC connection with:
-    echo   .\.venv\Scripts\python.exe tools\krpc_ping.py
-    pause
-    exit /b 0
-)
-
+echo Starting JebCom at http://127.0.0.1:7865
+echo Keep this window open while you use JebCom. Close it to stop.
 start "" "http://127.0.0.1:7865"
 ".venv\Scripts\python.exe" -m uvicorn jebcom.app:app --host 127.0.0.1 --port 7865
+echo.
+echo JebCom stopped. If you saw an error above, read it or send it to me.
 pause

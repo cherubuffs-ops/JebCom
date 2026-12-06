@@ -149,6 +149,7 @@ def make_launch():
             "throttle": round(throttle, 3),
             "available_thrust": thrust,
             "g_force": g,
+            "angular_speed": 0.0 if situation == "pre_launch" else 0.03,
             "stage_fuels": [[2, round(e2, 1)], [1, round(e1, 1)], [0, round(e0, 1)]],
             "liquid_fuel_pct": round(0.5 * e2 + 0.3 * e1 + 0.2 * e0, 1),
         }
@@ -177,8 +178,8 @@ def make_crash():
         (80, -75), (100, -88), (113, -88),
     ])
     heading_c = curve([(0, 90), (45, 90), (113, 150)])
-    # tumbling after the engine cut: roll winds up quickly
-    roll_c = lambda t: 0.0 if t < 45 else (((t - 45.0) * 40.0 + 180.0) % 360.0) - 180.0  # noqa: E731
+    # tumbling after the engine cut: roll spins at 90 deg/s (about 1.57 rad/s)
+    roll_c = lambda t: 0.0 if t < 45 else (((t - 45.0) * 90.0 + 180.0) % 360.0) - 180.0  # noqa: E731
 
     def per_t(t, alt, v_s):
         landed = t >= 112.5
@@ -206,6 +207,7 @@ def make_crash():
             "throttle": round(throttle, 3),
             "available_thrust": thrust,
             "g_force": g,
+            "angular_speed": 0.0 if situation in ("pre_launch", "landed") else (0.03 if t < 45 else 1.571),
             "stage_fuels": [[1, round(fuel, 1)], [0, 100.0]],
             "liquid_fuel_pct": round(0.7 * fuel + 0.3 * 100.0, 1),
         }

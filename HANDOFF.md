@@ -12,8 +12,9 @@ Everything a brand-new chat with zero memory needs to continue JebCom. Read `PLA
 |---|---|
 | 0. Skeleton + `tools/krpc_ping.py` | Done, verified by Noah. |
 | 1. Telemetry dashboard + mock mode + live kRPC | Done, verified live by Noah (GUI, kRPC connection, and the live-test fixes below). |
-| 2. Event detection | **NEXT. Not started.** See "Phase 2: exactly what to do". |
-| 3 LLM callouts, 4 voice/radio/Kerbal mode, 5 debrief, 6 optional autopilot | Not started. |
+| 2. Event detection | **Built, tests pass, checked end to end in mock mode on a spare port. Waiting for Noah to confirm** (his own run of `pytest` and the dashboard; the optional real KSP launch is not tested yet). |
+| 3. LLM callouts (cloud default, dollar cap) | **NEXT. Not started.** See "Phase 3: what to do next". |
+| 4 voice/radio/Kerbal mode, 5 debrief, 6 optional autopilot | Not started. |
 
 Project name is **JebCom** (package `jebcom`). `PLAN.md` still says "Kerbal CapCom" / `capcom` in its body; read those as JebCom / `jebcom`. That rename is the only change from the original prompt.
 
@@ -24,7 +25,7 @@ Project name is **JebCom** (package `jebcom`). `PLAN.md` still says "Kerbal CapC
 | One-time setup | Double-click `setup.bat` (installs uv if missing, makes `.venv` on a managed Python 3.12, installs packages, downloads Kokoro models into `voices\`, copies `config.example.yaml` to `config.yaml`). |
 | Run the app | Double-click `run.bat`; browser opens http://127.0.0.1:7865. Keep the black window open; close it to stop. |
 | Mock vs real | The "Mock mode" switch in the dashboard's Telemetry Source panel. Mock replays `fixtures/mock_launch.json` (orbital launch) or `mock_crash.json`, at 1x or 2x, with Restart. Real mode connects to kRPC at 127.0.0.1:50000 and needs KSP in a flight scene (the pad counts). Mock is the default (`mock_mode: true`). The choice is saved to `config.yaml`. |
-| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (16 pass) |
+| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (68 pass) |
 | kRPC connection check | `.\.venv\Scripts\python.exe tools\krpc_ping.py` (prints server version, vessel, altitude for 10 s; prints a checklist if it cannot connect) |
 | Diagnose a wrong live number | `.\.venv\Scripts\python.exe tools\krpc_probe.py` (read-only: raw vs displayed stage, speed in both frames, three altitude candidates, every decouple stage's fuel). Compare with what KSP shows. |
 | Regenerate fixtures | `.\.venv\Scripts\python.exe tools\make_fixtures.py` (also validates every row) |
@@ -46,7 +47,8 @@ pytest.ini               pythonpath=. so tests import jebcom.
 .cursor/rules/jebcom.mdc Always-on rules for every chat.
 jebcom/__init__.py       __version__ = "0.1.0"
 jebcom/telemetry.py      Telemetry dataclass; MockAdapter; KrpcAdapter (thread, ~10 Hz streams); helper functions build_core_streams / build_fuel_streams / read_telemetry / ksp_stage_number / percent (module-level so tests can use fake kRPC objects); TelemetrySource (owns the active adapter + connection status).
-jebcom/app.py            FastAPI app. /api/settings (GET/POST), /api/reconnect, /api/mock/restart, /ws (10 Hz JSON {status, telemetry}), static files from web/. Logs to data/jebcom.log.
+jebcom/events.py         Phase 2. EventConfig (thresholds), Event, EventDetector (pure Python, no kRPC import), MissionMonitor (one detector + the in-memory mission log, thread-safe).
+jebcom/app.py            FastAPI app. /api/settings (GET/POST), /api/reconnect, /api/mock/restart, /ws (10 Hz JSON {status, telemetry, events, log_epoch}), static files from web/. A server-side asyncio task (`event_loop`, started in `lifespan`) feeds the detector at ~10 Hz. Logs to data/jebcom.log.
 web/index.html           Dashboard layout.
 web/style.css            KSP-inspired look (gunmetal panels, rivets, orange/green), bundled @font-face.
 web/app.js               WebSocket client, navball canvas, altimeter tape canvas, staging stack, readouts, settings controls.
@@ -57,13 +59,14 @@ tools/krpc_ping.py       Phase 0 connection test.
 tools/krpc_probe.py      Read-only live diagnostic.
 tools/make_fixtures.py   Generates and validates both fixtures.
 tests/test_telemetry.py  7 tests: fixtures valid, launch story, crash ends landed, bad rows rejected, interpolation, mock replay.
-tests/test_krpc_adapter.py  9 tests with fake kRPC objects (speed frame, KSP stage number, solid+liquid fuel per stage, pod altitude and its fallback, stream cleanup).
+tests/test_krpc_adapter.py  10 tests with fake kRPC objects (speed frame, KSP stage number, solid+liquid fuel per stage, pod altitude and its fallback, stream cleanup, angular speed).
+tests/test_events.py     52 tests: both fixtures fed at 10 Hz (each event once, in order, at the right times; crash ends in a crash), hand-built snapshots for every event type, None handling, rate limits, new-launch reset, config overrides, MissionMonitor log.
 voices/  data/           Gitignored. Kokoro models; logs and (later) mission files.
 ```
 
-Not created yet (per the PLAN.md layout): `events.py`, `callouts.py`, `prices.py`, `tts.py`, `radio.py`, `debrief.py`, `autopilot.py`, `pronunciations.yaml`.
+Not created yet (per the PLAN.md layout): `callouts.py`, `prices.py`, `tts.py`, `radio.py`, `debrief.py`, `autopilot.py`, `pronunciations.yaml`.
 
-`Telemetry` fields (all emitted identically by mock and kRPC): `t, vessel_name, situation, body, mean_altitude, surface_altitude, speed, horizontal_speed, vertical_speed, g_force, dynamic_pressure (Pa), atmosphere_density, apoapsis_altitude, periapsis_altitude (both above sea level), atmosphere_depth, throttle (0-1), current_stage, available_thrust, liquid_fuel_pct, stage_fuels ([[stage, pct], ...]), pitch, heading, roll`. `situation` is one of `pre_launch, flying, sub_orbital, orbiting, escaping, landed, splashed, docked`.
+`Telemetry` fields (all emitted identically by mock and kRPC): `t, vessel_name, situation, body, mean_altitude, surface_altitude, speed, horizontal_speed, vertical_speed, g_force, dynamic_pressure (Pa), atmosphere_density, apoapsis_altitude, periapsis_altitude (both above sea level), atmosphere_depth, throttle (0-1), current_stage, available_thrust, liquid_fuel_pct, stage_fuels ([[stage, pct], ...]), pitch, heading, roll, angular_speed (rad/s, Phase 2)`. `situation` is one of `pre_launch, flying, sub_orbital, orbiting, escaping, landed, splashed, docked`.
 
 ## Decisions and why
 
@@ -129,34 +132,30 @@ Max Q: "Max Kyoo"
 ## Known issues and TODOs
 
 - **Rename the "LIQUID FUEL" label to "FUEL".** The number is liquid + solid propellant now. Change the label in `web/index.html` (and any text in `web/app.js`); consider renaming the field `liquid_fuel_pct` to `fuel_pct` in `telemetry.py`, `make_fixtures.py` (regenerate fixtures), `tests/`, and `web/app.js` in one small change. Do this when the UI is next touched, or when Noah asks.
-- **Layout gaps.** The grid leaves empty space under the left-column Telemetry panel (the right column is taller), and the Mission Log, Telemetry Source and Voice & AI panels are placeholder-sized. Revisit when the Mission Log gets real content in Phase 2. Minimum content width is ~640 px for the left column. Cosmetic only.
-- No server-side telemetry loop: the snapshot is only read inside the `/ws` handler (once per connected browser). Phase 2 must add one (below).
+- **Layout gaps.** The grid leaves empty space under the left-column Telemetry panel (the right column is taller), and the Mission Log, Telemetry Source and Voice & AI panels are placeholder-sized. The Mission Log now has real content (Phase 2); the layout was not changed. Minimum content width is ~640 px for the left column. Cosmetic only.
 - Mock playback uses the wall clock and keeps running with no browser; Restart, scenario change, and mode change reset it. `Telemetry.t` is universal time for kRPC but seconds-from-start for mock.
-- Live adapter: when the vessel disappears (destroyed, scene change) it sets the snapshot to `None` and shows "Connected, but no vessel found". The Phase 2 detector must handle `None` (that is the "vessel object disappears mid-flight" crash case).
-- Which decouple stage's fuel is "the stage that is burning" has not been settled in live play. Run `tools/krpc_probe.py` on a staged rocket before relying on `stage_fuels` for the low-fuel event; fall back to the vessel total (`liquid_fuel_pct`) if no entry matches `current_stage`.
-- Tumble detection needs an angular-velocity or rotation-rate field that has not been looked up yet. Check the 0.8.0 `Vessel` docs (https://krpc.github.io/krpc/0.8.0/python/api/space-center/vessel.html, there may be an `angular_velocity(reference_frame)` method); if it is not documented, skip the tumble event and say so here. Never guess an attribute.
+- Live adapter: when the vessel disappears (destroyed, scene change) it sets the snapshot to `None` and shows "Connected, but no vessel found". The detector handles this (Decision 23). Quitting to the Space Center after a flight that had not ended counts as "vessel lost".
+- **Not yet tested against a real KSP flight (Phase 2):** which decouple stage's fuel is "the stage that is burning" is unsettled, so low fuel may fire at an odd moment live (it falls back to the vessel total if no entry matches `current_stage`). Run `tools/krpc_probe.py` on a staged rocket. Also unverified live: the 12 m/s crash threshold, the 1 rad/s tumble threshold, and whether `situation` flickers around liftoff or landing. All are in `events:` config.
+- Orbit on an airless body (Mun, Minmus) uses the 70 km fallback altitude, so a low Mun orbit is not announced. Only Kerbin is covered by the plan.
+- Switching vessels mid-flight (without returning to the pad) does not reset the detector; revert to launch or restart to reset.
 - No favicon (harmless 404). `web/screenshot.png` does not exist (README placeholder).
 - `run.bat` opens the browser immediately; if the server is slow the page may need a refresh.
 - Crash fixture peak Q (75 kPa) is unrealistic; harmless for tests.
-- Not built yet: LLM, price table, TTS, radio, Kerbal mode, debrief, autopilot, mission log content.
+- Not built yet: LLM, price table, TTS, radio, Kerbal mode, debrief, autopilot.
 
-## Phase 2: exactly what to do
+## Phase 2 decisions (event detection)
 
-Goal: `events.py` detects flight events with no LLM, and the dashboard Mission Log shows each one as a factual caption. Re-read "Events the rules layer should detect (Phase 2)" and "Architecture" in `PLAN.md` first. Do not start Phase 3 work (no LLM, no TTS).
+18. **MECO and SECO.** The first engine cutoff is **MECO** (main engine cutoff), the second is **SECO** (second engine cutoff), as in real mission control. Later cutoffs are not announced. In the mock launch MECO is at t=150 and SECO at t=325. A cutoff means: throttle under 2% or `available_thrust` = 0, for 0.5 s, after a burn of at least 3 s, while flying. A thrust gap within 3 s after staging is treated as the gap between stages, not a cutoff. The crash fixture also logs a MECO (the engine cut at t=45); that is accepted.
+19. **Extra events Noah asked for:** `leaving_atmosphere` (crossing `atmosphere_depth` upward) and `reentry` (dropping back below it), with 250 m of hysteresis so jitter at the edge cannot flip-flop. They fire on any crossing, not once per flight. No events on airless bodies (`atmosphere_depth` 0). "Go for launch" was skipped on purpose.
+20. **Tumble is documented, so it is built.** `Vessel.angular_velocity(reference_frame)` is in the 0.8.0 docs (vector, magnitude = rad/s). It is streamed in the body frame and stored as the new `Telemetry.angular_speed` (rad/s). Tumble = at least 1.0 rad/s (about 57 deg/s) for 0.5 s; it cannot fire again until the rate drops under half the threshold, plus the 10 s rate limit. The crash fixture now rolls at 90 deg/s (1.57 rad/s) after the engine cut, and both fixtures were regenerated with `angular_speed`.
+21. **Event types:** `liftoff, max_q, staging, meco, seco, low_fuel, orbit_achieved, leaving_atmosphere, reentry, tumble, crash, flight_over`. `flight_over` is a soft touchdown/splashdown, or the vessel disappearing while orbiting (so a gentle landing still ends the flight in the log). `crash` is a touchdown at 12 m/s or more (or 10 g or more) in the last five snapshots, or the vessel disappearing while flying or sub-orbital. After either, the detector stays quiet until a new launch.
+22. **Liftoff, joining mid-flight, and the pad.** Liftoff fires when `situation` leaves `pre_launch`, or when the vessel rises (more than 1 m/s) under throttle. If the first snapshot is already flying, liftoff is not announced, and an orbit that already exists is not celebrated. Pressing space on the pad (stage number drops while `pre_launch`) is not "staging".
+23. **None handling.** The kRPC adapter briefly reports None on transient read errors, so the detector only calls the vessel lost after 20 None feeds in a row (about 2 s). `MissionMonitor` accepts None too.
+24. **Low fuel** uses the `stage_fuels` entry whose stage equals `current_stage`; otherwise the vessel total (only if the craft has any fuel capacity). It fires once per stage per flight (plus the 20 s rate limit), so a long burn does not nag.
+25. **New launch** (detector resets itself and the log clears): the situation returns to `pre_launch` after a flight, or telemetry time goes backwards (revert, mock restart). The log is also cleared on mock Restart, scenario change, mode change and Reconnect. The log lives in memory only until Phase 3 writes JSONL; a new launch erases the previous flight's log, which Phase 5 (debrief) must keep in mind.
+26. **Server loop and websocket.** One `asyncio` task in `app.py` feeds a single `MissionMonitor` at 10 Hz whether or not a browser is open. `/ws` sends `{status, telemetry, events, log_epoch}`: each event has a global increasing `id`; a new `log_epoch` tells the browser to clear its log; the browser ignores ids it has already shown, so reconnects never duplicate rows. The log row shows time since liftoff (`T+mm:ss`, or `T-  --:--` before liftoff).
+27. **Thresholds** live in `EventConfig` (defaults in code) and are overridable under `events:` in `config.yaml`; `config.example.yaml` lists them all. Unknown keys are logged and ignored.
 
-1. **`jebcom/events.py`** (pure Python, no kRPC import): `Event` dataclass (`type`, `ts` = telemetry `t`, `caption` factual and LLM-free, `numbers` = dict of rounded real numbers for the future LLM). A stateful `EventDetector` with `feed(tel: Telemetry | None) -> list[Event]` and `reset()`. It must accept `None` (vessel gone).
-2. **Events:**
-   - **Liftoff:** `situation` leaves `pre_launch`, or altitude rising with throttle > 0 and vertical speed > 1 m/s.
-   - **Max-Q:** `dynamic_pressure` peaked and has fallen about 10% from the peak, once per ascent, in atmosphere only. Caption like "Max-Q: 24.5 kPa at 5.2 km".
-   - **Staging:** `current_stage` decreases (it is the KSP-displayed number).
-   - **MECO / engines cut off:** throttle or `available_thrust` to about 0 after a powered ascent, vessel not landed. Decide whether the second cutoff in the mock (t=325) is MECO or a separate event, and write the decision in this file.
-   - **Low fuel:** below 10% (configurable), rate limited. Use the `stage_fuels` entry matching `current_stage` if present, else the vessel total (see Known issues).
-   - **Orbit achieved:** `periapsis_altitude` above `atmosphere_depth` and held briefly; never celebrate apoapsis alone.
-   - **Crash / flight over:** `landed` or `splashed` after a hard impact (use the preceding vertical speed or g spike), or the snapshot becoming `None` mid-flight.
-   - **Tumble:** only if a documented angular-rate field exists (see Known issues); otherwise skip and note it.
-3. **Rate limits and once-per-flight** (from PLAN.md): low-fuel 20 s, tumble 10 s, generic 3 s; liftoff, max-Q, MECO and orbit once per flight, reset on a new launch. Thresholds in `config.example.yaml` (and loaded in `app.py`).
-4. **Wiring:** add a server-side asyncio task in `app.py` (start it in `lifespan`, ~10 Hz) that reads `source.snapshot()`, feeds the detector, and keeps an in-memory mission log. `/ws` should then send `{status, telemetry, events}` (new events, or the log from an index) and stop polling the source itself. Reset the detector and clear the log on mock Restart, scenario change, mode change, and a new launch. Never run two detectors if two browsers are open.
-5. **UI:** fill the Mission Log in `web/app.js` (timestamp as mission time, event type, factual caption; newest at the bottom, auto-scroll; no duplicates on reconnect). Touch nothing else in the UI.
-6. **Tests** (`tests/test_events.py`): run the detector over `mock_launch.json` and assert each event fires exactly once and in order at about the times in Decision 7; small hand-built snapshot pairs for every event type; the crash fixture ends in a crash event; `None` handling; rate limits. All 16 existing tests must still pass.
-7. **Docs and commit:** update this file (Status, file map, decisions, test count) and README; commit.
-8. **STOP** and give Noah plain-language steps: run `.\.venv\Scripts\python.exe -m pytest -q`; double-click `run.bat`, run the mock launch and check the log shows liftoff, max-Q, staging (twice), MECO, orbit at sensible moments with no duplicates; try the Crash scenario; optionally a real KSP launch (liftoff and each staging should fire once). Wait for his OK before Phase 3.
+## Phase 3: what to do next
+
+Do not start until Noah confirms Phase 2 works. Re-read Phase 3 and the "LLM" section of `PLAN.md` first. Highlights: `prices.py` (copy DistillStudio's `DEFAULT_PRICE_TABLE` / `rates_for`; unknown cloud models are never $0), `callouts.py` (system prompt, persona, number validation, spend cap, factual-caption fallback), Settings for provider/model/key/cap/persona, JSONL transcript under `data/missions/`, the "LLM offline" banner, and the VRAM warning. Hook in at `MissionMonitor.process` / the `event_loop` in `app.py`: events must still appear instantly as factual captions, and the LLM line must follow asynchronously (do not block the 10 Hz loop). Events already carry `numbers` for the prompt. `config.example.yaml` already has the `llm:` keys; the `persona` key exists but nothing reads it yet.

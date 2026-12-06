@@ -263,3 +263,8 @@ select:disabled, .btn:disabled { opacity: 0.4; cursor: not-allowed; }
   padding: 8px 10px; font-family: "Share Tech Mono", monospace; font-size: 14px;
 }
 .log-empty { color: var(--dim); font-family: "Exo 2", sans-serif; font-size: 13px; }
+.log-row { display: flex; gap: 12px; padding: 2px 0; color: var(--text); }
+.log-time { color: var(--dim); flex: 0 0 74px; }
+.log-row.ok .log-cap { color: var(--green); }
+.log-row.warn .log-cap { color: var(--orange); }
+.log-row.bad .log-cap { color: var(--red); }

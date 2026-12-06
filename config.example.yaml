@@ -21,3 +21,23 @@ tts:
   babble: off
 autopilot:
   enabled: false
+# Event detection thresholds. Everything here is optional: delete a line to use the built-in default.
+events:
+  generic_gap_s: 3.0           # min seconds between two events of the same type
+  low_fuel_gap_s: 20.0
+  tumble_gap_s: 10.0
+  liftoff_min_vspeed_ms: 1.0
+  maxq_drop_fraction: 0.10     # max-Q fires when Q is this far below its peak
+  maxq_min_pa: 2000.0          # ...and the peak was at least this many Pascals
+  low_fuel_pct: 10.0           # percent left in the current stage
+  cutoff_hold_s: 0.5           # engines must stay off this long to count as a cutoff
+  cutoff_min_burn_s: 3.0
+  stage_grace_s: 3.0           # thrust gap right after staging is not a cutoff
+  orbit_hold_s: 3.0            # periapsis must stay above the atmosphere this long
+  fallback_atmosphere_m: 70000.0
+  atmosphere_margin_m: 250.0   # hysteresis for leaving atmosphere / reentry
+  tumble_rad_s: 1.0            # about 57 degrees per second
+  tumble_hold_s: 0.5
+  crash_speed_ms: 12.0         # touchdown faster than this counts as a crash
+  crash_g: 10.0
+  vessel_lost_feeds: 20        # about 2 seconds with no vessel

@@ -59,6 +59,7 @@ class Telemetry:
     pitch: float = 0.0                  # degrees
     heading: float = 0.0                # degrees
     roll: float = 0.0                   # degrees
+    angular_speed: float = 0.0          # rotation rate in rad/s (magnitude of Vessel.angular_velocity)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -246,7 +247,14 @@ def build_core_streams(conn, vessel, body, rate: float) -> dict:
         st.rate = rate
         return st
 
+    # Vessel.angular_velocity(reference_frame) is documented in the 0.8.0 Vessel docs: a vector whose
+    # magnitude is the rotation rate in rad/s. The body frame spins with the planet (Kerbin ~0.0003
+    # rad/s), which is negligible next to a tumble threshold of about 1 rad/s.
+    angular = conn.add_stream(vessel.angular_velocity, body.reference_frame)
+    angular.rate = rate
+
     return {
+        "angular_velocity": angular,
         "ut": add(conn.space_center, "ut"),
         "name": add(vessel, "name"),
         "situation": add(vessel, "situation"),
@@ -346,6 +354,7 @@ def read_telemetry(core: dict, fuel: FuelStreams, body_name: str, atm_depth: flo
         pitch=s["pitch"],
         heading=s["heading"],
         roll=s["roll"],
+        angular_speed=math.sqrt(sum(c * c for c in s["angular_velocity"])),
     )
 
 

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .events import EventConfig, MissionMonitor
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,9 +58,31 @@ source = TelemetrySource(
 )
 
 
+monitor = MissionMonitor(EventConfig.from_dict(config.get("events")))
+
+
+async def event_loop() -> None:
+    """The one server-side loop: read the telemetry ~10 times a second and feed the event detector.
+    It runs whether or not a browser is open, and there is only ever one detector."""
+    while True:
+        try:
+            monitor.process(source.snapshot())
+        except Exception:  # noqa: BLE001 - never let a bad tick kill the loop
+            log.error("Event detection error:\n%s", traceback.format_exc())
+        await asyncio.sleep(0.1)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    yield
+    task = asyncio.create_task(event_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="JebCom", version=__version__, lifespan=lifespan)
@@ -96,6 +119,7 @@ def post_settings(body: dict):
         if "scenario" in body:
             source.set_scenario(str(body["scenario"]))
             config["mock"]["scenario"] = source.scenario
+            monitor.reset()
         if "speed" in body:
             speed = float(body["speed"])
             if speed not in (1.0, 2.0):
@@ -105,9 +129,11 @@ def post_settings(body: dict):
         if "mock_mode" in body:
             config["mock_mode"] = bool(body["mock_mode"])
             source.set_mode(mock=config["mock_mode"])
+            monitor.reset()
         elif "krpc_address" in body or "krpc_port" in body:
             if not config["mock_mode"]:
                 source.reconnect()
+                monitor.reset()
         save_config(config)
     except Exception as exc:  # noqa: BLE001
         log.error("Bad settings request: %s\n%s", exc, traceback.format_exc())
@@ -120,24 +146,32 @@ def reconnect():
     if config["mock_mode"]:
         return JSONResponse({"error": "Mock mode is on. Switch to kRPC first."}, status_code=400)
     source.reconnect()
+    monitor.reset()
     return {"ok": True}
 
 
 @app.post("/api/mock/restart")
 def mock_restart():
     source.restart_mock()
+    monitor.reset()
     return {"ok": True}
 
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
+    seen_epoch, last_id = None, 0
     try:
         while True:
             tel = source.snapshot()
+            seen_epoch, events = monitor.read(seen_epoch, last_id)
+            if events:
+                last_id = events[-1]["id"]
             await ws.send_json({
                 "status": source.status(),
                 "telemetry": tel.to_dict() if tel else None,
+                "events": events,
+                "log_epoch": seen_epoch,
             })
             await asyncio.sleep(0.1)  # 10 Hz to the browser
     except (WebSocketDisconnect, RuntimeError):

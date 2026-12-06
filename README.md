@@ -1,6 +1,6 @@
 # JebCom
 
-An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 1 of 6, telemetry dashboard and mock mode.)
+An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 2 of 6, telemetry dashboard, mock mode and flight event detection. No voice or AI callouts yet.)
 
 ![JebCom dashboard screenshot placeholder](web/screenshot.png)
 
@@ -14,6 +14,9 @@ An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 1 of 
 2. Double-click `run.bat`. The dashboard opens at http://127.0.0.1:7865.
 3. Mock mode is on by default: it replays a scripted launch (or a crash) so you can test without KSP.
 4. For a real flight: start KSP, load a save, put a ship on the pad, then turn Mock mode off in the dashboard.
+
+## The Mission Log
+The Mission Log on the dashboard writes one plain line for each flight event, with the time since liftoff: liftoff, max-Q, staging, MECO (main engine cutoff), SECO (second engine cutoff), low fuel, leaving the atmosphere, reentry, orbit achieved, tumble, and crash or touchdown. The lines are written by plain code, not by an AI. The log clears when you start a new launch. The limits (for example the low-fuel percentage and the tumble rate) are listed under `events:` in `config.example.yaml`; copy any you want to change into your `config.yaml`.
 
 ## kRPC 0.8.0 gotcha
 Connect over TCP/IP on port 50000. Port 50001 is WebSockets, not a stream port. Old kRPC tutorials (0.7 and earlier) are wrong about this.

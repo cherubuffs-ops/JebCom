@@ -205,12 +205,49 @@ function drawTape() {
   if (!tel) { tctx.fillStyle = "rgba(0,0,0,0.5)"; tctx.fillRect(0, 0, W, H); }
 }
 
+// ---------------------------------------------------------------- mission log
+let logEpoch = null;     // changes when the server starts a new flight (log cleared)
+let lastEventId = 0;     // so a reconnect never duplicates rows
+const EVENT_CLASS = {
+  liftoff: "ok", orbit_achieved: "ok", max_q: "warn", low_fuel: "warn", tumble: "warn",
+  reentry: "warn", crash: "bad",
+};
+function fmtMet(met) {
+  if (dash(met)) return "T-  --:--";
+  const s = Math.max(0, Math.floor(met));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return `T+${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+}
+function updateLog(msg) {
+  const box = $("logBox");
+  if (msg.log_epoch !== logEpoch) {
+    logEpoch = msg.log_epoch; lastEventId = 0;
+    box.innerHTML = '<div class="log-empty">No events yet. Liftoff, max-Q, staging and the rest appear here as they happen.</div>';
+  }
+  const fresh = (msg.events || []).filter((e) => e.id > lastEventId);
+  if (!fresh.length) return;
+  const empty = box.querySelector(".log-empty");
+  if (empty) empty.remove();
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+  for (const e of fresh) {
+    const row = document.createElement("div");
+    row.className = "log-row " + (EVENT_CLASS[e.type] || "");
+    const time = document.createElement("span"); time.className = "log-time"; time.textContent = fmtMet(e.met);
+    const cap = document.createElement("span"); cap.className = "log-cap"; cap.textContent = e.caption;
+    row.append(time, cap);
+    box.appendChild(row);
+    lastEventId = e.id;
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
 // ---------------------------------------------------------------- websocket
 function connectWs() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     status = msg.status; tel = msg.telemetry;
+    updateLog(msg);
     updateBadge(); updateReadouts();
     syncControls();
   };

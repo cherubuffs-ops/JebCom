@@ -100,6 +100,7 @@ class FakeVessel:
         # The root part (command pod) sits 11.4 m above the center of mass: 8800 m -> 8811.4 m.
         self.parts = SimpleNamespace(root=SimpleNamespace(
             position=lambda frame: (0.0, 0.0, KERBIN_RADIUS + 8811.4)))
+        self.angular_velocity = lambda frame: (0.3, 0.4, 0.0)   # documented: vector in rad/s
         self.orbit = SimpleNamespace(apoapsis_altitude=25000.0, periapsis_altitude=-560000.0, body=body)
         self.control = SimpleNamespace(throttle=1.0, current_stage=raw_stage)
         # Stage 5: solid boosters (80% left). Stage 4: a decoupler with no fuel.
@@ -139,6 +140,11 @@ def test_speeds_use_the_body_frame_not_the_vessel_frame():
     frames = [f.frame for f in vessel.flights]
     assert BODY_FRAME in frames and SURFACE_FRAME in frames
     assert tel.g_force == pytest.approx(3.0)
+
+
+def test_angular_speed_is_the_magnitude_of_angular_velocity():
+    _, _, _, tel = _telemetry()
+    assert tel.angular_speed == pytest.approx(0.5)   # sqrt(0.3^2 + 0.4^2)
 
 
 def test_stage_number_matches_what_ksp_displays():

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+config.yaml
+voices/
+data/
+*.pyc
+.pytest_cache/

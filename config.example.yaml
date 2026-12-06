@@ -1,0 +1,23 @@
+host: 127.0.0.1
+port: 7865
+mock_mode: true
+krpc:
+  address: 127.0.0.1
+  port: 50000
+persona: calm_flight_director
+llm:
+  provider: deepseek
+  base_url: ""
+  model: deepseek-flash
+  api_key: ""
+  spend_cap_usd: 1.00
+tts:
+  engine: kokoro
+  voice: af_sarah
+  radio_effect: true
+  static_amount: 30
+  kerbal_mode: false
+  pitch_semitones: 4
+  babble: off
+autopilot:
+  enabled: false

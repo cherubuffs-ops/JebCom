@@ -1,0 +1,15 @@
+krpc==0.8.0
+kokoro-onnx==0.6.1
+onnxruntime
+soundfile
+numpy
+scipy
+librosa>=1.0.1
+piper-tts>=1.9.0
+openai
+fastapi
+uvicorn
+websockets
+pyttsx3
+pyyaml
+pytest

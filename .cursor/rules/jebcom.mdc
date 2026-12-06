@@ -1,0 +1,22 @@
+---
+description: JebCom project rules. Read the plan and handoff before doing anything.
+alwaysApply: true
+---
+
+# JebCom
+
+Before doing any work in this repo, read these two files in full:
+
+1. `PLAN.md` is the original full spec. Wherever it says "Kerbal CapCom" or the package `capcom`, use **JebCom** and **`jebcom`**. That is the only change from the original.
+2. `HANDOFF.md` says what is built, every decision made and why, how to run and test, known issues, and exactly what the next phase should do.
+
+Working rules:
+
+- The user (Noah) is not a coder. Work in small phases from `PLAN.md`. After each phase, STOP, tell him in plain language exactly how to test it, and wait for him to confirm it worked before starting the next phase. Do not skip ahead or invent features that are not in the plan.
+- At the end of every phase, update `HANDOFF.md` (status table, decisions, file map, known issues, and the next phase's plan) and keep `README.md` truthful. Do not document features that are not built.
+- Python is a uv-managed 3.12 in `.venv`. Use `.venv\Scripts\python.exe` for everything. Never touch the system Python. Tests: `.\.venv\Scripts\python.exe -m pytest -q`.
+- kRPC is 0.8.0 only: `krpc.connect(name="JebCom", address=..., port=50000)`. Never use `rpc_port` or `stream_port`. Never invent a kRPC attribute; check the 0.8.0 docs linked in `PLAN.md`.
+- Voice and audio stay on the CPU (Kokoro ONNX, CPU `onnxruntime`). No torch, no `pedalboard`, no GPU wheels.
+- No official KSP art, logos, Kerbal likenesses, or game/mod sounds. Never commit API keys, `config.yaml`, `voices/`, `data/`, or `.venv/`.
+- If you start a dev server for testing, stop it afterwards so port 7865 is free for `run.bat`.
+- Ask before deleting files. Do not force-push or rewrite git history.

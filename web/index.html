@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>JebCom - Flight Director</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark"></span>
+      <span class="brand-name">JEB<span>COM</span></span>
+      <span class="brand-sub">FLIGHT DIRECTOR</span>
+    </div>
+    <div class="vessel-info">
+      <div class="vi"><label>VESSEL</label><b id="vesselName">---</b></div>
+      <div class="vi"><label>SITUATION</label><b id="situation">---</b></div>
+      <div class="vi"><label>BODY</label><b id="body">---</b></div>
+      <div class="vi"><label>MISSION TIME</label><b id="missionTime" class="mono">---</b></div>
+    </div>
+    <div class="conn">
+      <span id="connBadge" class="badge badge-off">DISCONNECTED</span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="console">
+    <!-- Instruments -->
+    <section class="panel instruments">
+      <h2>Flight Instruments</h2>
+      <div class="inst-row">
+        <div class="tape-wrap">
+          <div class="cap">ALTITUDE</div>
+          <canvas id="altTape" width="110" height="340"></canvas>
+        </div>
+        <div class="ball-wrap">
+          <canvas id="navball" width="300" height="300"></canvas>
+          <div class="ball-read mono">
+            <span>PIT <b id="rdPitch">---</b></span>
+            <span>HDG <b id="rdHeading">---</b></span>
+            <span>ROL <b id="rdRoll">---</b></span>
+          </div>
+        </div>
+        <div class="stack-wrap">
+          <div class="cap">STAGING</div>
+          <div id="stageStack" class="stage-stack"></div>
+          <div class="thr">
+            <div class="cap">THROTTLE</div>
+            <div class="thr-bar"><div id="thrFill" class="thr-fill"></div></div>
+            <b id="thrText" class="mono">---</b>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Readouts -->
+    <section class="panel readouts">
+      <h2>Telemetry</h2>
+      <div class="grid">
+        <div class="ro"><label>ALTITUDE</label><b id="rdAlt" class="mono">---</b></div>
+        <div class="ro"><label>APOAPSIS</label><b id="rdApo" class="mono">---</b></div>
+        <div class="ro"><label>PERIAPSIS</label><b id="rdPeri" class="mono">---</b></div>
+        <div class="ro"><label>SPEED</label><b id="rdSpeed" class="mono">---</b></div>
+        <div class="ro"><label>VERT SPEED</label><b id="rdVs" class="mono">---</b></div>
+        <div class="ro"><label>STAGE</label><b id="rdStage" class="mono">---</b></div>
+        <div class="ro"><label>G-FORCE</label><b id="rdG" class="mono">---</b></div>
+        <div class="ro"><label>DYN PRESSURE</label><b id="rdQ" class="mono">---</b></div>
+        <div class="ro"><label>LIQUID FUEL</label><b id="rdLf" class="mono">---</b></div>
+      </div>
+    </section>
+
+    <!-- Mission log -->
+    <section class="panel log">
+      <h2>Mission Log</h2>
+      <div id="logBox" class="logbox">
+        <div class="log-empty">Events (liftoff, max-Q, staging...) will appear here starting in Phase 2.</div>
+      </div>
+    </section>
+
+    <!-- Settings -->
+    <section class="panel settings">
+      <h2>Telemetry Source</h2>
+      <div class="row">
+        <label class="switch">
+          <input type="checkbox" id="mockToggle">
+          <span class="slider"></span>
+        </label>
+        <span>Mock mode (scripted flight, no KSP needed)</span>
+      </div>
+
+      <div id="mockControls" class="subpanel">
+        <div class="row">
+          <label for="scenario">Scenario</label>
+          <select id="scenario"></select>
+          <label for="speed">Speed</label>
+          <select id="speed">
+            <option value="1">1x</option>
+            <option value="2">2x</option>
+          </select>
+          <button id="btnRestart" class="btn">Restart</button>
+        </div>
+        <div class="progress"><div id="mockProgress"></div></div>
+      </div>
+
+      <div id="krpcControls" class="subpanel">
+        <div class="row">
+          <label for="krpcAddr">kRPC host</label>
+          <input id="krpcAddr" type="text" size="14">
+          <label for="krpcPort">port</label>
+          <input id="krpcPort" type="number" min="1" max="65535" style="width:5.5em">
+          <button id="btnApply" class="btn">Apply</button>
+          <button id="btnReconnect" class="btn">Reconnect</button>
+        </div>
+        <p class="hint">kRPC 0.8.0: TCP/IP server on port 50000 (50001 is WebSockets, not used).</p>
+      </div>
+      <p id="statusMsg" class="hint"></p>
+    </section>
+
+    <!-- Later phases -->
+    <section class="panel later">
+      <h2>Voice &amp; AI <span class="tag">later phases</span></h2>
+      <div class="row">
+        <label for="persona">Persona</label>
+        <select id="persona" disabled>
+          <option>Calm Flight Director</option>
+          <option>Panicking Intern</option>
+        </select>
+        <button class="btn" disabled>Mute</button>
+      </div>
+      <div class="row dim">LLM: offline (arrives in Phase 3) &nbsp;|&nbsp; Voice and radio: Phase 4</div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

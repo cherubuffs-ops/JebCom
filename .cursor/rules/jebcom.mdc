@@ -8,15 +8,17 @@ alwaysApply: true
 Before doing any work in this repo, read these two files in full:
 
 1. `PLAN.md` is the original full spec. Wherever it says "Kerbal CapCom" or the package `capcom`, use **JebCom** and **`jebcom`**. That is the only change from the original.
-2. `HANDOFF.md` says what is built, every decision made and why, how to run and test, known issues, and exactly what the next phase should do.
+2. `HANDOFF.md` says what is built, how to run and test, every decision and why, known issues and TODOs, and exactly what the next phase must do.
 
-Working rules:
+Rules:
 
-- The user (Noah) is not a coder. Work in small phases from `PLAN.md`. After each phase, STOP, tell him in plain language exactly how to test it, and wait for him to confirm it worked before starting the next phase. Do not skip ahead or invent features that are not in the plan.
-- At the end of every phase, update `HANDOFF.md` (status table, decisions, file map, known issues, and the next phase's plan) and keep `README.md` truthful. Do not document features that are not built.
-- Python is a uv-managed 3.12 in `.venv`. Use `.venv\Scripts\python.exe` for everything. Never touch the system Python. Tests: `.\.venv\Scripts\python.exe -m pytest -q`.
-- kRPC is 0.8.0 only: `krpc.connect(name="JebCom", address=..., port=50000)`. Never use `rpc_port` or `stream_port`. Never invent a kRPC attribute; check the 0.8.0 docs linked in `PLAN.md`.
-- Voice and audio stay on the CPU (Kokoro ONNX, CPU `onnxruntime`). No torch, no `pedalboard`, no GPU wheels.
+- **Never touch the user's system Python** (3.14/3.15). The project runs on a uv-managed Python 3.12 in `.venv`. Use `.venv\Scripts\python.exe` for everything; install packages with `uv pip install --python .venv\Scripts\python.exe ...`. Tests: `.\.venv\Scripts\python.exe -m pytest -q`.
+- **Keep kRPC read-only** unless a phase in `PLAN.md` explicitly says otherwise (only Phase 6, behind its toggle and confirmation). Never touch `control`, `auto_pilot`, staging, or throttle otherwise.
+- kRPC is 0.8.0 only: `krpc.connect(name="JebCom", address=..., port=50000)`; never `rpc_port`/`stream_port`. Never invent a kRPC attribute; check the 0.8.0 docs linked in `PLAN.md`. When a live number disagrees with KSP, use `tools/krpc_probe.py` and fix from data, not by guessing.
+- **One phase at a time.** At the end of each phase STOP, tell the user (Noah, not a coder) in plain language exactly how to test it, and wait for him to confirm before starting the next. Do not skip ahead or add features that are not in the plan.
+- **At the end of each phase, update `HANDOFF.md` (status, file map, decisions, known issues, next-phase plan) and commit.** Keep `README.md` truthful; do not document features that are not built.
+- **Fix only what is asked and do not rewrite working files.** Make the smallest change that solves the problem and add a test for it. Do not refactor or restyle unrelated code or UI.
+- Voice and audio stay on the CPU (Kokoro ONNX, CPU `onnxruntime`, limited to 4 threads). No torch, no `pedalboard`, no GPU wheels.
 - No official KSP art, logos, Kerbal likenesses, or game/mod sounds. Never commit API keys, `config.yaml`, `voices/`, `data/`, or `.venv/`.
-- If you start a dev server for testing, stop it afterwards so port 7865 is free for `run.bat`.
-- Ask before deleting files. Do not force-push or rewrite git history.
+- Test `.bat` files with `cmd /c`, not only the Python behind them. If you start a dev server for testing, use a spare port (not 7865, the user may have `run.bat` running) and stop it afterwards.
+- Ask before deleting files, creating remotes, or pushing anywhere new. Do not force-push or rewrite git history. Commit with `git -c user.name="JebCom Dev" -c user.email="jebcom@localhost"` unless an identity is configured; never change the user's global git config.

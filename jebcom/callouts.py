@@ -453,6 +453,17 @@ class CalloutService:
         }
 
 
+def spoken_text(caption: str, result: CalloutResult) -> Optional[str]:
+    """What the voice should say for a finished callout: the AI line if it passed validation,
+    otherwise the factual caption. Nothing for a callout that was dropped because events piled up
+    (it would be out of date) or one that is still pending."""
+    if result.status == "ok" and result.text:
+        return result.text
+    if result.status in ("discarded", "error", "no_key", "offline", "cap", "unpriced"):
+        return caption or None
+    return None
+
+
 # ---------------------------------------------------------------- transcript (JSONL on disk)
 
 class Transcript:
@@ -489,15 +500,22 @@ class CalloutRunner:
     more pile up the oldest are dropped (their factual caption is already in the log)."""
 
     def __init__(self, monitor, service: CalloutService, transcript: Transcript,
-                 get_persona: Callable[[], str]):
+                 get_persona: Callable[[], str], on_final: Optional[Callable[[str], None]] = None):
         self.monitor = monitor
         self.service = service
         self.transcript = transcript
         self.get_persona = get_persona
+        self.on_final = on_final            # called with the text to speak, once, when a line is final
         self._queue: deque = deque()
         self._wake: Optional[asyncio.Event] = None
 
-    def _finish(self, entry_id: int, epoch: int, result: CalloutResult) -> None:
+    def _finish(self, entry_id: int, epoch: int, result: CalloutResult, caption: str = "") -> None:
+        spoken = spoken_text(caption, result)
+        if spoken and self.on_final is not None and epoch == self.monitor.epoch:
+            try:
+                self.on_final(spoken)
+            except Exception as exc:  # noqa: BLE001 - the voice must never break the log
+                log.warning("Could not hand text to the voice: %s", type(exc).__name__)
         updated = self.monitor.update_callout(entry_id, epoch, result.to_dict())
         if updated is not None and result.status in ("ok", "discarded", "error"):
             self.transcript.write(epoch, {
@@ -511,12 +529,13 @@ class CalloutRunner:
                               | {"kind": "event"})
         pre = self.service.precheck()
         if pre is not None:
-            self._finish(entry["id"], epoch, pre)
+            self._finish(entry["id"], epoch, pre, entry["caption"])
             return
         self.monitor.update_callout(entry["id"], epoch, CalloutResult("pending").to_dict())
         while len(self._queue) >= QUEUE_LIMIT:
-            old_id, old_epoch, _ = self._queue.popleft()
-            self._finish(old_id, old_epoch, CalloutResult("skipped", note="too many events at once"))
+            old_id, old_epoch, old_event = self._queue.popleft()
+            self._finish(old_id, old_epoch, CalloutResult("skipped", note="too many events at once"),
+                         old_event["caption"])
         self._queue.append((entry["id"], epoch, {k: entry[k] for k in ("type", "caption", "numbers")}))
         if self._wake is not None:
             self._wake.set()
@@ -537,4 +556,4 @@ class CalloutRunner:
                 except Exception as exc:  # noqa: BLE001 - never let the worker die
                     log.error("Callout worker error: %s", type(exc).__name__)
                     result = CalloutResult("error", note="The AI call failed.")
-                self._finish(entry_id, epoch, result)
+                self._finish(entry_id, epoch, result, event["caption"])

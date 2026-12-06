@@ -15,14 +15,22 @@ llm:
   spend_cap_usd: 1.00
   timeout_s: 6.0
   price_table: {}           # your own price rows: model: [input, output] dollars per 1M tokens
+# Voice. Everything here can be changed in the dashboard (Voice & AI).
 tts:
-  engine: kokoro
-  voice: af_sarah
+  engine: kokoro            # kokoro (CPU), piper (CPU), sapi (Windows voice), alltalk (only if running)
+  voice: bm_george          # Kokoro voice; bm_ voices are British, so lang is picked as en-gb
+  speed: 0.9
+  lang: ""                  # leave empty to pick it from the voice
+  threads: 4                # CPU threads for Kokoro, so speech cannot starve KSP
+  gap_period_ms: 350        # silence after a sentence ending in . or ?
+  gap_bang_ms: 500          # after a sentence ending in !
+  gap_countdown_ms: 500     # before a countdown number
   radio_effect: true
-  static_amount: 30
+  static_amount: 30         # 0 to 100
   kerbal_mode: false
-  pitch_semitones: 4
-  babble: off
+  pitch_semitones: 4        # 0 to 8
+  babble: "off"             # off, rare, occasional, chatty (Kerbal mode only)
+  muted: false
 autopilot:
   enabled: false
 # Event detection thresholds. Everything here is optional: delete a line to use the built-in default.

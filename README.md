@@ -1,6 +1,6 @@
 # JebCom
 
-An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 3 of 6: telemetry dashboard, mock mode, flight event detection and AI-written radio lines in the log. No spoken voice yet.)
+An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 4 of 6: telemetry dashboard, mock mode, flight event detection, AI-written radio lines, and a spoken radio voice.)
 
 ![JebCom dashboard screenshot placeholder](web/screenshot.png)
 
@@ -26,6 +26,16 @@ Under each event in the Mission Log, a cheap AI model can add a short radio-styl
 - **Safety:** the AI is only given the event and a few real numbers, never the raw telemetry. If its line contains a number that was not in the data, the line is thrown away and only the plain caption stays. If anything fails (no key, cap reached, timeout), the caption is still logged.
 - **Prices:** the default price table is a reference copy from about early December 2026. Providers change prices, and the spend cap is only as accurate as those numbers, so check your provider's pricing page and correct any row that has moved (Voice & AI, Prices).
 - Every event and radio line is also saved as a text file under `data/missions/`.
+
+## The voice
+Every event is spoken: the AI's radio line if there is one, otherwise the plain caption. No key is needed.
+- **Runs on the CPU only**, so it cannot take video memory away from KSP. The main voice is Kokoro (default `bm_george`, British, a little slow at speed 0.9, with pauses between sentences). If Kokoro cannot start, JebCom falls back to Piper, then the Windows voice, and the dashboard says why. Voice files are downloaded by `setup.bat`; if they are missing, run it again.
+- **Radio effect** (on by default): a click as the radio opens, a thin radio sound, light static, and a short beep at the end. The **Static** slider sets the hiss. Turn it off to hear the plain voice.
+- **Kerbal mode** (off by default): raises the voice pitch without speeding it up (**Pitch** slider), and adds made-up radio chatter and chirps between calls (**Babble**: off, rare, occasional, chatty). A real callout always cuts the chatter off at once, and the chatter never starts while a call is waiting.
+- **Mute** silences everything, chatter included. **Test voice** says a short radio check.
+- **Words that sound wrong** (for example Kerbin or apoapsis): edit `pronunciations.yaml` in the JebCom folder. Write the word the way it should sound. Changes apply on the next spoken line, no restart needed.
+- Callouts are spoken one at a time and never overlap. If many events arrive at once, the oldest waiting ones are dropped, though they are still in the Mission Log.
+- AllTalk is an optional extra voice engine, used only if it is already running on port 7851. It has not been tested.
 
 ## kRPC 0.8.0 gotcha
 Connect over TCP/IP on port 50000. Port 50001 is WebSockets, not a stream port. Old kRPC tutorials (0.7 and earlier) are wrong about this.

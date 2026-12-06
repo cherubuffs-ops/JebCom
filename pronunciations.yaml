@@ -1,0 +1,35 @@
+# Respellings for words the voice says wrongly. You can edit this file while JebCom is running;
+# changes are picked up on the next spoken line.
+#
+#   word: "how it should sound"
+#
+# These only change what is SPOKEN. The Mission Log, captions and the AI prompt are not touched.
+# Whole words only, any capital letters, the longest match wins. The right-hand side is spelled the way
+# you want it to sound, so tune it by ear (try "Kur-bin", "Kerr-bin", "Kur bin"...).
+
+# Places in the Kerbal system
+Kerbin: "Kur-bin"
+Mun: "Muhn"
+Minmus: "Min-muss"
+Duna: "Doo-nuh"
+Eeloo: "Ee-loo"
+
+# Orbit words
+apoapsis: "uh-POP-suh-sis"
+periapsis: "pair-ee-AP-suh-sis"
+delta-v: "delta vee"
+
+# Flight-director shorthand
+Max Q: "Max Kyoo"
+Max-Q: "Max Kyoo"
+MECO: "MEH-koh"
+SECO: "SEH-koh"
+
+# Units in the plain captions ("Max-Q: 24.5 kPa at 5.2 km")
+kPa: "kilopascals"
+km: "kilometers"
+m/s: "meters per second"
+deg/s: "degrees per second"
+"%": " percent"
+m: "meters"
+x: "by"

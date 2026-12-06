@@ -122,11 +122,42 @@
 
     <!-- Voice & AI -->
     <section class="panel later">
-      <h2>Voice &amp; AI <span class="tag">voice: phase 4</span></h2>
+      <h2>Voice &amp; AI</h2>
       <div class="row">
         <label for="persona">Persona</label>
         <select id="persona"></select>
-        <button class="btn" disabled>Mute</button>
+        <button id="btnMute" class="btn">Mute</button>
+        <button id="btnVoiceTest" class="btn">Test voice</button>
+      </div>
+
+      <div class="subpanel">
+        <div class="row">
+          <label for="ttsEngine">Voice engine</label>
+          <select id="ttsEngine"></select>
+          <span id="ttsVoiceBits">
+            <label for="ttsVoice">Voice</label>
+            <select id="ttsVoice"></select>
+            <label for="ttsSpeed">Speed</label>
+            <input id="ttsSpeed" type="number" min="0.5" max="1.5" step="0.05" style="width:5em">
+          </span>
+        </div>
+        <div class="row">
+          <label class="switch"><input type="checkbox" id="radioToggle"><span class="slider"></span></label>
+          <span>Radio effect</span>
+          <label for="staticAmt">Static</label>
+          <input id="staticAmt" type="range" min="0" max="100" step="5">
+          <b id="staticVal" class="mono"></b>
+        </div>
+        <div class="row">
+          <label class="switch"><input type="checkbox" id="kerbalToggle"><span class="slider"></span></label>
+          <span>Kerbal mode</span>
+          <label for="pitchAmt">Pitch</label>
+          <input id="pitchAmt" type="range" min="0" max="8" step="0.5">
+          <b id="pitchVal" class="mono"></b>
+          <label for="babbleSel">Babble</label>
+          <select id="babbleSel"></select>
+        </div>
+        <p id="voiceMsg" class="hint"></p>
       </div>
 
       <div class="subpanel">
@@ -186,7 +217,6 @@
         </div>
         <p id="priceSources" class="hint"></p>
       </details>
-      <div class="row dim">Voice and radio effects arrive in Phase 4. Until then radio lines appear in the Mission Log as text.</div>
     </section>
   </main>
 

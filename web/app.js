@@ -263,6 +263,63 @@ function updateLog(msg) {
   if (stick) box.scrollTop = box.scrollHeight;
 }
 
+// ---------------------------------------------------------------- Voice (Phase 4)
+let voice = null;             // last /api/voice view
+
+async function apiVoice(path, body, method) {
+  const res = await fetch(path, method === "GET" ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await res.json();
+  if (!res.ok) { $("voiceMsg").textContent = data.error || "Something went wrong."; return null; }
+  return data;
+}
+function applyVoiceStatus(s) {
+  if (!s) return;
+  const mb = $("btnMute");
+  set("btnMute", s.muted ? "Unmute" : "Mute");
+  const cls = "btn" + (s.muted ? " on" : "");
+  if (mb.className !== cls) mb.className = cls;
+  let text = s.message;
+  if (!text) {
+    text = s.muted ? "Muted: nothing is spoken." : "Voice: " + (s.active || "getting ready...") +
+      (s.cpu_only ? " (CPU only)" : "") + (s.speaking === "callout" ? " \u00B7 speaking" : s.speaking === "babble" ? " \u00B7 babble" : "");
+  }
+  set("voiceMsg", text);
+}
+function renderVoice() {
+  if (!voice) return;
+  $("ttsEngine").innerHTML = voice.engines.map((e) =>
+    `<option value="${e.id}" title="${e.available ? "" : e.reason}">${e.label}${e.available ? "" : " (not available)"}</option>`).join("");
+  $("ttsEngine").value = voice.engine;
+  $("ttsVoice").innerHTML = voice.voices.map((v) => `<option value="${v}">${v}</option>`).join("");
+  $("ttsVoice").value = voice.voice;
+  $("ttsSpeed").value = voice.speed;
+  $("radioToggle").checked = voice.radio_effect;
+  $("staticAmt").value = voice.static_amount; set("staticVal", String(Math.round(voice.static_amount)));
+  $("kerbalToggle").checked = voice.kerbal_mode;
+  $("pitchAmt").value = voice.pitch_semitones; set("pitchVal", voice.pitch_semitones + " st");
+  $("babbleSel").innerHTML = voice.babble_options.map((b) => `<option value="${b}">${b}</option>`).join("");
+  $("babbleSel").value = voice.babble;
+  $("ttsVoiceBits").style.display = voice.engine === "kokoro" ? "" : "none";
+  applyVoiceStatus(voice.status);
+}
+async function loadVoice() { voice = await apiVoice("/api/voice", null, "GET"); renderVoice(); }
+async function saveVoice(body) {
+  const data = await apiVoice("/api/voice", body);
+  if (data) { voice = data; renderVoice(); } else { await loadVoice(); }
+}
+$("ttsEngine").onchange = (e) => saveVoice({ engine: e.target.value });
+$("ttsVoice").onchange = (e) => saveVoice({ voice: e.target.value });
+$("ttsSpeed").onchange = (e) => saveVoice({ speed: Number(e.target.value) });
+$("radioToggle").onchange = (e) => saveVoice({ radio_effect: e.target.checked });
+$("kerbalToggle").onchange = (e) => saveVoice({ kerbal_mode: e.target.checked });
+$("babbleSel").onchange = (e) => saveVoice({ babble: e.target.value });
+$("staticAmt").oninput = (e) => set("staticVal", e.target.value);
+$("staticAmt").onchange = (e) => saveVoice({ static_amount: Number(e.target.value) });
+$("pitchAmt").oninput = (e) => set("pitchVal", e.target.value + " st");
+$("pitchAmt").onchange = (e) => saveVoice({ pitch_semitones: Number(e.target.value) });
+$("btnMute").onclick = () => saveVoice({ muted: !(voice && voice.muted) });
+$("btnVoiceTest").onclick = async () => { await apiVoice("/api/voice/test", {}); };
+
 // ---------------------------------------------------------------- Voice & AI (Phase 3)
 let llm = null;               // last /api/llm view (settings)
 let llmFetchedModels = [];
@@ -388,13 +445,21 @@ $("btnPriceSave").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- websocket
+let wsWasOpen = false;
 function connectWs() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => {
+    // The server was restarted while this page stayed open: pick up its settings again.
+    if (wsWasOpen) { loadSettings(); loadLlm(); loadVoice(); }
+    wsWasOpen = true;
+  };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     status = msg.status; tel = msg.telemetry;
     updateLog(msg);
     applyLlmStatus(msg.llm);
+    applyVoiceStatus(msg.voice);
+    if (voice && msg.voice) voice.muted = msg.voice.muted;
     updateBadge(); updateReadouts();
     syncControls();
   };
@@ -450,4 +515,4 @@ $("btnReconnect").onclick = () => api("/api/reconnect");
 
 // ---------------------------------------------------------------- main loop
 function frame() { drawNavball(); drawTape(); requestAnimationFrame(frame); }
-loadSettings().then(() => { loadLlm(); connectWs(); frame(); });
+loadSettings().then(() => { loadLlm(); loadVoice(); connectWs(); frame(); });

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import threading
 import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +20,8 @@ from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, REASONING_EFFORTS, 
 from .events import EventConfig, MissionMonitor
 from .prices import DISCLAIMER, PRICE_SOURCES, PRICES_CHECKED_ON, SpendLedger
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
+from .tts import (BABBLE_INTERVALS, ENGINE_CLASSES, ENGINE_LABELS, TTS_DEFAULTS, VOICES_DIR, Pronunciations,
+                  Speaker, SynthManager, VoiceRenderer, WinsoundOutput, engine_availability)
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -83,7 +86,27 @@ def current_persona() -> str:
     return config["persona"] if config["persona"] in PERSONAS else DEFAULT_PERSONA
 
 
-runner = CalloutRunner(monitor, service, transcript, current_persona)
+# ---- Voice (Phase 4). Kokoro on the CPU by default; see tts.py.
+_tts = config.setdefault("tts", {})
+if "speed" not in _tts:
+    # The Phase 0 example config carried an unused voice (af_sarah). Noah's chosen default is bm_george
+    # at speed 0.9, so move configs that never had the Phase 4 keys over to it once.
+    _tts["voice"] = TTS_DEFAULTS["voice"]
+for _k, _v in TTS_DEFAULTS.items():
+    _tts.setdefault(_k, _v)
+# YAML reads an unquoted `off` as the boolean False (the Phase 0 example config had `babble: off`).
+if _tts["babble"] in (False, None, ""):
+    _tts["babble"] = "off"
+_tts["babble"] = str(_tts["babble"])
+
+
+def tts_cfg() -> dict:
+    return config["tts"]
+
+
+synth_manager = SynthManager(tts_cfg)
+speaker = Speaker(VoiceRenderer(synth_manager, tts_cfg, Pronunciations()), WinsoundOutput(DATA_DIR / "audio"), tts_cfg)
+runner = CalloutRunner(monitor, service, transcript, current_persona, on_final=speaker.say)
 
 
 def krpc_connected() -> bool:
@@ -117,9 +140,11 @@ async def local_probe_loop() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     tasks = [asyncio.create_task(c) for c in (event_loop(), runner.run(), local_probe_loop())]
+    speaker.start()
     try:
         yield
     finally:
+        speaker.stop()
         for t in tasks:
             t.cancel()
         for t in tasks:
@@ -317,6 +342,121 @@ def llm_models():
         return JSONResponse({"error": msg}, status_code=400)
 
 
+# ---------------------------------------------------------------- Voice settings
+
+_voice_names: list = []
+
+
+def kokoro_voice_names() -> list:
+    """English Kokoro voices found in the voices file (no model load needed)."""
+    if not _voice_names:
+        try:
+            import numpy as np
+            with np.load(VOICES_DIR / "voices-v1.0.bin", allow_pickle=True) as bank:
+                names = sorted(n for n in bank.files if n.startswith(("af_", "am_", "bf_", "bm_")))
+            _voice_names.extend(names)
+        except Exception:  # noqa: BLE001
+            _voice_names.extend(["bm_george", "bm_daniel", "bm_fable", "bm_lewis", "am_adam", "af_sarah"])
+    return _voice_names
+
+
+def _load_voice_engine() -> None:
+    """After the engine setting changes, load the new engine now so the dashboard can say at once
+    whether it started (or why it fell back), instead of waiting for the next spoken line."""
+    try:
+        synth_manager.ensure()
+    except Exception:  # noqa: BLE001 - the plain-language reason is already in synth_manager.message
+        pass
+
+
+def voice_status() -> dict:
+    sp = speaker.status()
+    return {
+        "muted": sp["muted"], "speaking": sp["speaking"], "pending": sp["pending"],
+        "active": ENGINE_LABELS.get(synth_manager.active or "", ""),
+        "message": sp["error"] or synth_manager.message,
+        "cpu_only": synth_manager.providers == ["CPUExecutionProvider"] if synth_manager.providers else None,
+    }
+
+
+def voice_view() -> dict:
+    cfg = tts_cfg()
+    avail = engine_availability(cfg)
+    return {
+        "engine": cfg["engine"],
+        "engines": [{"id": k, "label": ENGINE_LABELS[k], "available": avail[k][0], "reason": avail[k][1]}
+                    for k in ENGINE_CLASSES],
+        "voice": cfg["voice"], "voices": kokoro_voice_names(), "speed": cfg["speed"],
+        "radio_effect": bool(cfg["radio_effect"]), "static_amount": cfg["static_amount"],
+        "kerbal_mode": bool(cfg["kerbal_mode"]), "pitch_semitones": cfg["pitch_semitones"],
+        "babble": cfg["babble"], "babble_options": ["off"] + list(BABBLE_INTERVALS),
+        "muted": bool(cfg["muted"]),
+        "status": voice_status(),
+    }
+
+
+@app.get("/api/voice")
+def get_voice():
+    return voice_view()
+
+
+@app.post("/api/voice")
+def post_voice(body: dict):
+    """Accepts any of: engine, voice, speed, radio_effect, static_amount, kerbal_mode, pitch_semitones,
+    babble, muted."""
+    cfg = tts_cfg()
+    try:
+        if "engine" in body:
+            if body["engine"] not in ENGINE_CLASSES:
+                raise ValueError("Unknown voice engine.")
+            if body["engine"] != cfg["engine"]:
+                cfg["engine"] = body["engine"]
+                synth_manager.reset()
+                threading.Thread(target=_load_voice_engine, name="voice-load", daemon=True).start()
+        if "voice" in body:
+            if str(body["voice"]) not in kokoro_voice_names():
+                raise ValueError("Unknown voice.")
+            cfg["voice"] = str(body["voice"])
+        if "speed" in body:
+            speed = float(body["speed"])
+            if not 0.5 <= speed <= 1.5:
+                raise ValueError("Speed must be between 0.5 and 1.5.")
+            cfg["speed"] = speed
+        if "static_amount" in body:
+            amount = float(body["static_amount"])
+            if not 0 <= amount <= 100:
+                raise ValueError("Static must be between 0 and 100.")
+            cfg["static_amount"] = amount
+        if "pitch_semitones" in body:
+            pitch = float(body["pitch_semitones"])
+            if not 0 <= pitch <= 8:
+                raise ValueError("Pitch must be between 0 and 8 semitones.")
+            cfg["pitch_semitones"] = pitch
+        if "babble" in body:
+            if body["babble"] not in ["off"] + list(BABBLE_INTERVALS):
+                raise ValueError("Unknown babble setting.")
+            cfg["babble"] = body["babble"]
+        for key in ("radio_effect", "kerbal_mode"):
+            if key in body:
+                cfg[key] = bool(body[key])
+        if "muted" in body:
+            cfg["muted"] = bool(body["muted"])
+            speaker.set_muted(cfg["muted"])
+        save_config(config)
+    except Exception as exc:  # noqa: BLE001
+        log.error("Bad voice settings request: %s", type(exc).__name__)
+        return JSONResponse({"error": f"Could not save: {exc}"}, status_code=400)
+    return voice_view()
+
+
+@app.post("/api/voice/test")
+def test_voice():
+    if tts_cfg()["muted"]:
+        return JSONResponse({"error": "The voice is muted. Press Unmute first."}, status_code=400)
+    speaker.say("Radio check, JebCom. How do you read? Max-Q at 24.5 kPa, 5.2 km.")
+    return {"ok": True}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
@@ -331,6 +471,7 @@ async def ws_endpoint(ws: WebSocket):
                 "events": events,
                 "log_epoch": seen_epoch,
                 "llm": service.status(krpc_connected()),
+                "voice": voice_status(),
             })
             await asyncio.sleep(0.1)  # 10 Hz to the browser
     except (WebSocketDisconnect, RuntimeError):

@@ -274,6 +274,9 @@ select:disabled, .btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .log-say .meta { color: var(--dim); font-family: "Share Tech Mono", monospace; font-size: 11px; margin-left: 8px; }
 
 /* ---------- Voice & AI ---------- */
+input[type="range"] { accent-color: var(--orange); width: 130px; }
+.btn.on { border-color: var(--red); color: var(--red); }
+#ttsVoiceBits { display: inline-flex; align-items: center; gap: 10px; }
 .prices { margin-top: 10px; }
 .prices summary { cursor: pointer; color: var(--orange); font-size: 13px; letter-spacing: 1px; }
 .price-scroll { max-height: 190px; overflow-y: auto; margin: 8px 0; border: 1px solid var(--edge-dark); background: var(--recess); }

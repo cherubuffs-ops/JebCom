@@ -321,7 +321,13 @@ def build_fuel_streams(conn, vessel, body, raw_stage: int, rate: float) -> FuelS
 
 
 def read_telemetry(core: dict, fuel: FuelStreams, body_name: str, atm_depth: float) -> Telemetry:
-    s = {k: v() for k, v in core.items()}
+    s = {k: v() for k, v in core.items() if k != "angular_velocity"}
+    # Live KSP sometimes throws a NullReferenceException for angular velocity (seen once on a real
+    # vessel). Tumble data is optional, so that must never cost us the rest of the telemetry tick.
+    try:
+        s["angular_velocity"] = core["angular_velocity"]()
+    except Exception:  # noqa: BLE001
+        s["angular_velocity"] = (0.0, 0.0, 0.0)
     sit = s["situation"]
     altitude = s["mean_altitude"]  # center-of-mass altitude, used only if the root part is unreadable
     if fuel.altitude_fn is not None:

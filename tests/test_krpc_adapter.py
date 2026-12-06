@@ -147,6 +147,21 @@ def test_angular_speed_is_the_magnitude_of_angular_velocity():
     assert tel.angular_speed == pytest.approx(0.5)   # sqrt(0.3^2 + 0.4^2)
 
 
+def test_a_failing_angular_velocity_stream_does_not_break_the_rest_of_telemetry():
+    # Seen live: the server threw NullReferenceException for Vessel.AngularVelocity.
+    conn, vessel = FakeConn(), FakeVessel()
+
+    def boom(frame):
+        raise RuntimeError("NullReferenceException")
+
+    vessel.angular_velocity = boom
+    core = build_core_streams(conn, vessel, vessel.orbit.body, 10)
+    fuel = build_fuel_streams(conn, vessel, vessel.body, 5, 10)
+    tel = read_telemetry(core, fuel, "Kerbin", 70000.0)
+    assert tel.angular_speed == 0.0
+    assert tel.speed == pytest.approx(412.0) and tel.mean_altitude == pytest.approx(8811.4, abs=0.01)
+
+
 def test_stage_number_matches_what_ksp_displays():
     assert ksp_stage_number(6) == 5     # pad: kRPC said 6, KSP showed 5
     assert ksp_stage_number(5) == 4

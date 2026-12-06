@@ -88,6 +88,16 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="JebCom", version=__version__, lifespan=lifespan)
 
 
+@app.middleware("http")
+async def no_stale_pages(request, call_next):
+    """Make the browser re-check the dashboard files each time, so an update is never hidden by a
+    cached old app.js (it only compares a version tag, so it is cheap)."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 def settings_view() -> dict:
     return {
         "version": __version__,

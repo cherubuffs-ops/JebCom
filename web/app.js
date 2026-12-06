@@ -266,7 +266,11 @@ async function api(path, body) {
   return data;
 }
 async function loadSettings() {
-  settings = await (await fetch("/api/settings")).json();
+  // run.bat opens the browser before the server is ready, so keep trying until it answers.
+  for (;;) {
+    try { settings = await (await fetch("/api/settings")).json(); break; }
+    catch (e) { await new Promise((r) => setTimeout(r, 1000)); }
+  }
   $("scenario").innerHTML = settings.scenarios.map((s) => `<option value="${s}">${s === "launch" ? "Orbital launch" : "Crash"}</option>`).join("");
   $("krpcAddr").value = settings.krpc_address;
   $("krpcPort").value = settings.krpc_port;
@@ -288,7 +292,11 @@ $("scenario").onchange = async (e) => { touch(); settings = await api("/api/sett
 $("speed").onchange = async (e) => { touch(); settings = await api("/api/settings", { speed: Number(e.target.value) }); };
 $("btnRestart").onclick = () => api("/api/mock/restart");
 $("btnApply").onclick = async () => {
-  settings = await api("/api/settings", { krpc_address: $("krpcAddr").value, krpc_port: Number($("krpcPort").value) });
+  // An empty box means "use the standard value".
+  const addr = $("krpcAddr").value.trim() || "127.0.0.1";
+  const port = Number($("krpcPort").value) || 50000;
+  $("krpcAddr").value = addr; $("krpcPort").value = port;
+  settings = await api("/api/settings", { krpc_address: addr, krpc_port: port });
 };
 $("btnReconnect").onclick = () => api("/api/reconnect");
 ["krpcAddr", "krpcPort"].forEach((id) => $(id).addEventListener("input", touch));

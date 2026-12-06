@@ -139,7 +139,7 @@ Max Q: "Max Kyoo"
 - Orbit on an airless body (Mun, Minmus) uses the 70 km fallback altitude, so a low Mun orbit is not announced. Only Kerbin is covered by the plan.
 - Switching vessels mid-flight (without returning to the pad) does not reset the detector; revert to launch or restart to reset.
 - No favicon (harmless 404). `web/screenshot.png` does not exist (README placeholder).
-- `run.bat` opens the browser immediately; if the server is slow the page may need a refresh.
+- `run.bat` opens the browser immediately; the page now retries until the server answers (fixed after Phase 2), and the server sends `Cache-Control: no-cache` so a cached old `app.js` cannot hide an update. After any Python change, close the run.bat window and start it again.
 - Crash fixture peak Q (75 kPa) is unrealistic; harmless for tests.
 - Not built yet: LLM, price table, TTS, radio, Kerbal mode, debrief, autopilot.
 

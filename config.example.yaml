@@ -5,12 +5,16 @@ krpc:
   address: 127.0.0.1
   port: 50000
 persona: calm_flight_director
+# AI radio lines. Pick provider, model, key and cap in the dashboard (Voice & AI); this file is the
+# saved copy. Keys are stored per provider under api_keys. This file is never committed.
 llm:
-  provider: deepseek
-  base_url: ""
+  provider: deepseek        # deepseek, gemini, openai, xai, anthropic, lmstudio, ollama, custom
+  base_url: ""              # only used by the custom provider
   model: deepseek-flash
-  api_key: ""
+  api_keys: {}
   spend_cap_usd: 1.00
+  timeout_s: 6.0
+  price_table: {}           # your own price rows: model: [input, output] dollars per 1M tokens
 tts:
   engine: kokoro
   voice: af_sarah

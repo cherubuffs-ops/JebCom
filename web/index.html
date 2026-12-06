@@ -25,6 +25,8 @@
   </header>
 
   <div id="banner" class="banner" hidden></div>
+  <div id="llmBanner" class="banner" hidden></div>
+  <div id="vramBanner" class="banner bad" hidden></div>
 
   <main class="console">
     <!-- Instruments -->
@@ -118,18 +120,59 @@
       <p id="statusMsg" class="hint"></p>
     </section>
 
-    <!-- Later phases -->
+    <!-- Voice & AI -->
     <section class="panel later">
-      <h2>Voice &amp; AI <span class="tag">later phases</span></h2>
+      <h2>Voice &amp; AI <span class="tag">voice: phase 4</span></h2>
       <div class="row">
         <label for="persona">Persona</label>
-        <select id="persona" disabled>
-          <option>Calm Flight Director</option>
-          <option>Panicking Intern</option>
-        </select>
+        <select id="persona"></select>
         <button class="btn" disabled>Mute</button>
       </div>
-      <div class="row dim">LLM: offline (arrives in Phase 3) &nbsp;|&nbsp; Voice and radio: Phase 4</div>
+
+      <div class="subpanel">
+        <div class="row">
+          <label for="llmProvider">Provider</label>
+          <select id="llmProvider"></select>
+          <label for="llmModel">Model</label>
+          <input id="llmModel" type="text" list="llmModels" size="22" autocomplete="off" spellcheck="false">
+          <datalist id="llmModels"></datalist>
+          <button id="btnModels" class="btn">Find models</button>
+        </div>
+        <div class="row" id="llmBaseRow">
+          <label for="llmBase">Base URL</label>
+          <input id="llmBase" type="text" size="38" placeholder="https://example.com/v1" spellcheck="false">
+        </div>
+        <div class="row" id="llmKeyRow">
+          <label for="llmKey">API key</label>
+          <input id="llmKey" type="password" size="26" autocomplete="off" spellcheck="false">
+          <button id="btnKeyClear" class="btn">Remove key</button>
+          <span id="keyState" class="hint"></span>
+        </div>
+        <div class="row">
+          <label for="llmCap">Spend cap (US $)</label>
+          <input id="llmCap" type="number" min="0" step="0.05" style="width:6em">
+          <button id="btnLlmSave" class="btn">Save AI settings</button>
+        </div>
+        <div class="row">
+          <span id="spendText" class="mono"></span>
+          <button id="btnSpendReset" class="btn">Reset spend</button>
+        </div>
+        <p id="llmMsg" class="hint"></p>
+      </div>
+
+      <details class="prices">
+        <summary>Prices (US dollars per 1 million tokens)</summary>
+        <p id="priceDisclaimer" class="hint"></p>
+        <div class="price-scroll"><table id="priceTable" class="mono"></table></div>
+        <div class="row">
+          <input id="priceModel" type="text" size="20" placeholder="model name" spellcheck="false">
+          <input id="priceIn" type="number" min="0" step="0.01" placeholder="input" style="width:6em">
+          <input id="priceOut" type="number" min="0" step="0.01" placeholder="output" style="width:6em">
+          <button id="btnPriceSave" class="btn">Add or change</button>
+        </div>
+        <p id="priceSources" class="hint"></p>
+      </details>
+      <div class="row dim">Voice and radio effects arrive in Phase 4. Until then radio lines appear in the Mission Log as text.</div>
     </section>
   </main>
 

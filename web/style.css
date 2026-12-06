@@ -213,7 +213,7 @@ canvas {
 .subpanel { margin-top: 10px; padding: 8px 12px; border: 1px dashed var(--edge); border-radius: 4px; }
 .hint { color: var(--dim); font-size: 12px; margin: 6px 0 0; }
 
-select, input[type="text"], input[type="number"] {
+select, input[type="text"], input[type="number"], input[type="password"] {
   background: var(--recess);
   color: var(--text);
   border: 1px solid var(--edge);
@@ -263,8 +263,24 @@ select:disabled, .btn:disabled { opacity: 0.4; cursor: not-allowed; }
   padding: 8px 10px; font-family: "Share Tech Mono", monospace; font-size: 14px;
 }
 .log-empty { color: var(--dim); font-family: "Exo 2", sans-serif; font-size: 13px; }
-.log-row { display: flex; gap: 12px; padding: 2px 0; color: var(--text); }
+.log-row { display: flex; gap: 12px; padding: 3px 0; color: var(--text); }
 .log-time { color: var(--dim); flex: 0 0 74px; }
+.log-body { flex: 1; min-width: 0; }
 .log-row.ok .log-cap { color: var(--green); }
 .log-row.warn .log-cap { color: var(--orange); }
 .log-row.bad .log-cap { color: var(--red); }
+.log-say { font-family: "Exo 2", sans-serif; font-size: 14px; color: var(--text); margin: 1px 0 0 0; }
+.log-say.dim { color: var(--dim); font-size: 12px; }
+.log-say .meta { color: var(--dim); font-family: "Share Tech Mono", monospace; font-size: 11px; margin-left: 8px; }
+
+/* ---------- Voice & AI ---------- */
+.prices { margin-top: 10px; }
+.prices summary { cursor: pointer; color: var(--orange); font-size: 13px; letter-spacing: 1px; }
+.price-scroll { max-height: 190px; overflow-y: auto; margin: 8px 0; border: 1px solid var(--edge-dark); background: var(--recess); }
+#priceTable { width: 100%; border-collapse: collapse; font-size: 13px; }
+#priceTable td, #priceTable th { padding: 3px 8px; text-align: left; border-bottom: 1px solid #1b1f23; }
+#priceTable th { color: var(--dim); font-weight: normal; position: sticky; top: 0; background: var(--recess); }
+#priceTable tr.pick { cursor: pointer; }
+#priceTable tr.pick:hover td { color: var(--orange); }
+#priceTable tr.current td { color: var(--green); }
+#priceTable td.edited { color: var(--orange); }

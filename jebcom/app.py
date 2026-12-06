@@ -14,7 +14,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
+from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, CalloutRunner, CalloutService, Transcript,
+                       friendly_error)
 from .events import EventConfig, MissionMonitor
+from .prices import DISCLAIMER, PRICE_SOURCES, PRICES_CHECKED_ON, SpendLedger
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,31 +61,72 @@ source = TelemetrySource(
 )
 
 
+# ---- LLM settings. API keys are stored per provider so a key can only ever go to its own provider.
+_llm = config.setdefault("llm", {})
+for _k, _v in (("provider", "deepseek"), ("base_url", ""), ("model", "deepseek-flash"),
+               ("spend_cap_usd", 1.0), ("timeout_s", 6.0)):
+    _llm.setdefault(_k, _v)
+_llm.setdefault("api_keys", {})
+_llm.setdefault("price_table", {})
+_legacy_key = _llm.pop("api_key", "")          # older config.example.yaml had a single key field
+if _legacy_key and not _llm["api_keys"].get(_llm["provider"]):
+    _llm["api_keys"][_llm["provider"]] = _legacy_key
+config.setdefault("persona", DEFAULT_PERSONA)
+
 monitor = MissionMonitor(EventConfig.from_dict(config.get("events")))
+ledger = SpendLedger(DATA_DIR / "spend.json")
+service = CalloutService(lambda: config, ledger)
+transcript = Transcript(DATA_DIR / "missions")
+
+
+def current_persona() -> str:
+    return config["persona"] if config["persona"] in PERSONAS else DEFAULT_PERSONA
+
+
+runner = CalloutRunner(monitor, service, transcript, current_persona)
+
+
+def krpc_connected() -> bool:
+    st = source.status()
+    return st.get("mode") == "krpc" and bool(st.get("connected"))
 
 
 async def event_loop() -> None:
     """The one server-side loop: read the telemetry ~10 times a second and feed the event detector.
-    It runs whether or not a browser is open, and there is only ever one detector."""
+    It runs whether or not a browser is open, and there is only ever one detector. New events are
+    handed to the callout runner, which asks the LLM in the background (this loop never waits)."""
     while True:
         try:
-            monitor.process(source.snapshot())
+            for entry in monitor.process(source.snapshot()):
+                runner.submit(entry, monitor.epoch)
         except Exception:  # noqa: BLE001 - never let a bad tick kill the loop
             log.error("Event detection error:\n%s", traceback.format_exc())
         await asyncio.sleep(0.1)
 
 
+async def local_probe_loop() -> None:
+    """While a local model (LM Studio / Ollama) is selected, check every few seconds that it answers."""
+    while True:
+        try:
+            await asyncio.to_thread(service.probe_local)
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(4)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(event_loop())
+    tasks = [asyncio.create_task(c) for c in (event_loop(), runner.run(), local_probe_loop())]
     try:
         yield
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for t in tasks:
+            t.cancel()
+        for t in tasks:
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="JebCom", version=__version__, lifespan=lifespan)
@@ -167,21 +211,114 @@ def mock_restart():
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- AI (LLM) settings
+
+def llm_view() -> dict:
+    s = service.settings()
+    keys = config["llm"].get("api_keys") or {}
+    return {
+        "providers": [{"id": k, "label": v["label"], "local": v["local"], "model": v["model"],
+                       "models": v["models"], "base_url": v["base_url"],
+                       "has_key": bool((keys.get(k) or "").strip())} for k, v in PROVIDERS.items()],
+        "provider": s.provider,
+        "model": s.model,
+        "base_url": config["llm"].get("base_url", ""),
+        "spend_cap_usd": s.cap_usd,
+        "persona": current_persona(),
+        "personas": [{"id": k, "label": v["label"]} for k, v in PERSONAS.items()],
+        "price_table": {k: list(v) for k, v in s.price_table.items()},
+        "price_overrides": config["llm"].get("price_table") or {},
+        "disclaimer": DISCLAIMER,
+        "prices_checked_on": PRICES_CHECKED_ON,
+        "price_sources": PRICE_SOURCES,
+        "status": service.status(krpc_connected()),
+    }
+
+
+@app.get("/api/llm")
+def get_llm():
+    return llm_view()
+
+
+@app.post("/api/llm")
+def post_llm(body: dict):
+    """Accepts any of: provider, model, base_url, api_key, clear_api_key, spend_cap_usd, persona,
+    price_overrides ({model: [input, output]}). The API key is never sent back out."""
+    llm = config["llm"]
+    try:
+        provider = str(body.get("provider", llm["provider"]))
+        if provider not in PROVIDERS:
+            raise ValueError("Unknown provider.")
+        if "provider" in body:
+            llm["provider"] = provider
+        if "model" in body:
+            llm["model"] = str(body["model"]).strip()
+        if "base_url" in body:
+            url = str(body["base_url"]).strip()
+            if url and not url.lower().startswith(("http://", "https://")):
+                raise ValueError("The base URL must start with http:// or https://")
+            llm["base_url"] = url
+        if "spend_cap_usd" in body:
+            cap = float(body["spend_cap_usd"])
+            if not 0 <= cap <= 10000:
+                raise ValueError("The spend cap must be between 0 and 10000 dollars.")
+            llm["spend_cap_usd"] = cap
+        if body.get("clear_api_key"):
+            llm["api_keys"].pop(provider, None)
+        elif str(body.get("api_key", "")).strip():
+            llm["api_keys"][provider] = str(body["api_key"]).strip()
+        if "persona" in body:
+            if body["persona"] not in PERSONAS:
+                raise ValueError("Unknown persona.")
+            config["persona"] = body["persona"]
+        if "price_overrides" in body:
+            clean = {}
+            for name, rates in (body["price_overrides"] or {}).items():
+                name = str(name).strip()
+                pin, pout = float(rates[0]), float(rates[1])
+                if not name or pin < 0 or pout < 0:
+                    raise ValueError("Every price row needs a model name and prices of 0 or more.")
+                clean[name] = [pin, pout]
+            llm["price_table"] = clean
+        save_config(config)
+    except Exception as exc:  # noqa: BLE001
+        log.error("Bad AI settings request: %s", type(exc).__name__)
+        return JSONResponse({"error": f"Could not save: {exc}"}, status_code=400)
+    service.settings_changed()
+    service.probe_local()
+    return llm_view()
+
+
+@app.post("/api/llm/reset_spend")
+def reset_spend():
+    ledger.reset()
+    service.settings_changed()
+    return llm_view()
+
+
+@app.get("/api/llm/models")
+def llm_models():
+    try:
+        return {"models": service.list_models()}
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc) if isinstance(exc, ValueError) else friendly_error(exc, service.settings())
+        return JSONResponse({"error": msg}, status_code=400)
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
-    seen_epoch, last_id = None, 0
+    seen_epoch, last_rev = None, 0
     try:
         while True:
             tel = source.snapshot()
-            seen_epoch, events = monitor.read(seen_epoch, last_id)
-            if events:
-                last_id = events[-1]["id"]
+            seen_epoch, last_rev, events = monitor.read(seen_epoch, last_rev)
             await ws.send_json({
                 "status": source.status(),
                 "telemetry": tel.to_dict() if tel else None,
                 "events": events,
                 "log_epoch": seen_epoch,
+                "llm": service.status(krpc_connected()),
             })
             await asyncio.sleep(0.1)  # 10 Hz to the browser
     except (WebSocketDisconnect, RuntimeError):

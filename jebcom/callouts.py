@@ -1,0 +1,520 @@
+"""LLM radio callouts: prompt, personas, number validation, spend cap, queue, transcript.
+
+The LLM never sees raw telemetry. It gets one event (name, factual caption, a small bag of rounded
+real numbers) and writes one or two sentences. Anything that goes wrong (no key, spend cap reached,
+unknown price, timeout, a number that was not in the data) falls back to the factual caption that
+the event detector already logged, so the mission log never waits for or depends on the LLM.
+
+Uses the official `openai` library against any OpenAI-compatible base URL.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import threading
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional
+from urllib.parse import urlparse
+
+from .prices import SpendLedger, merge_prices, rates_for
+
+log = logging.getLogger("jebcom.callouts")
+
+MAX_TOKENS = 120          # hard ceiling on the reply; also what the spend cap reserves
+MAX_WORDS = 45            # a reply longer than this is not a radio call
+QUEUE_LIMIT = 4           # pending callouts; extra old ones are dropped, never stacked
+
+# ---------------------------------------------------------------- providers
+
+# Every one of these speaks the OpenAI chat-completions format. `model` is the suggested default.
+PROVIDERS: dict = {
+    "deepseek": {"label": "DeepSeek", "base_url": "https://api.deepseek.com", "local": False,
+                 "model": "deepseek-flash", "models": ["deepseek-flash"], "token_param": "max_tokens"},
+    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+               "local": False, "model": "gemini-3.5-flash-lite", "models": ["gemini-3.5-flash-lite"],
+               "token_param": "max_tokens"},
+    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "local": False,
+               "model": "gpt-6-luna", "models": ["gpt-6-luna"], "token_param": "max_completion_tokens"},
+    "xai": {"label": "xAI Grok", "base_url": "https://api.x.ai/v1", "local": False,
+            "model": "grok-4.3", "models": ["grok-4.3"], "token_param": "max_tokens"},
+    "anthropic": {"label": "Anthropic", "base_url": "https://api.anthropic.com/v1/", "local": False,
+                  "model": "claude-haiku-5-5", "models": ["claude-haiku-5-5"], "token_param": "max_tokens"},
+    "lmstudio": {"label": "LM Studio (local)", "base_url": "http://127.0.0.1:1234/v1", "local": True,
+                 "model": "local-model", "models": [], "token_param": "max_tokens", "placeholder_key": "lm-studio"},
+    "ollama": {"label": "Ollama (local)", "base_url": "http://127.0.0.1:11434/v1", "local": True,
+               "model": "local-model", "models": [], "token_param": "max_tokens", "placeholder_key": "ollama"},
+    "custom": {"label": "Custom base URL", "base_url": "", "local": False,
+               "model": "", "models": [], "token_param": "max_tokens"},
+}
+DEFAULT_PROVIDER = "deepseek"
+
+# ---------------------------------------------------------------- personas and prompt
+
+PERSONAS: dict = {
+    "calm_flight_director": {
+        "label": "Calm Flight Director",
+        "style": ("You are the Calm Flight Director, Gene Kranz energy: short, steady, procedural, "
+                  "never excited. Example of the tone only: \"Flight, we have a good staging. "
+                  "Looking good.\""),
+    },
+    "panicking_intern": {
+        "label": "Panicking Intern",
+        "style": ("You are the Panicking Intern: anxious, a little breathless, giving slightly too much "
+                  "information, but every fact you state is accurate. Example of the tone only: "
+                  "\"Oh, that's staging, that's good, I think that's good, everybody stay calm.\""),
+    },
+}
+DEFAULT_PERSONA = "calm_flight_director"
+
+SYSTEM_PROMPT = (
+    "You are the voice of mission control on the radio during a Kerbal Space Program flight. "
+    "Reply with one or two sentences, 8 to 20 words preferred. American English. Plain text only: "
+    "no markdown, no emoji, no quotation marks, no stage directions. "
+    "You are given an event, a factual caption, and a JSON object of numbers. "
+    "Use only numbers that appear in the caption or the JSON, written the same way, with their units. "
+    "Never invent a number. Never invent a mission fact, crew member, or cause. "
+    "If unsure, just restate the caption in a radio voice. "
+)
+
+
+def build_messages(persona: str, event: dict) -> list:
+    style = PERSONAS.get(persona, PERSONAS[DEFAULT_PERSONA])["style"]
+    user = (f"Event: {event['type']}\n"
+            f"Caption: {event['caption']}\n"
+            f"Numbers: {json.dumps(event.get('numbers') or {}, sort_keys=True)}")
+    return [{"role": "system", "content": SYSTEM_PROMPT + style},
+            {"role": "user", "content": user}]
+
+
+# ---------------------------------------------------------------- number validation
+
+_UNITS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen".split())}
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+         "eighty": 80, "ninety": 90}
+_BIG = {"hundred": 100, "thousand": 1000, "million": 1000000}
+_DIGITS = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _digit_numbers(text: str) -> list:
+    """[(value, decimals_written)] for every digit number in the text."""
+    out = []
+    for m in _DIGITS.finditer(text):
+        raw = m.group(0).rstrip(",").replace(",", "")
+        if not raw:
+            continue
+        decimals = len(raw.split(".")[1]) if "." in raw else 0
+        out.append((float(raw), decimals))
+    return out
+
+
+def _word_numbers(text: str) -> list:
+    """Values of spelled-out numbers ("twenty four", "ten"). A lone "one" is ignored: it is
+    usually an ordinary word ("one moment", "no one")."""
+    runs, run = [], []
+    for tok in re.findall(r"[a-z]+", text.lower()) + [None]:
+        if tok is not None and (tok in _UNITS or tok in _TENS or tok in _BIG):
+            run.append(tok)
+        elif run:
+            runs.append(run)
+            run = []
+    values = []
+    for r in runs:
+        if r == ["one"]:
+            continue
+        total = current = 0
+        for w in r:
+            if w in _UNITS:
+                current += _UNITS[w]
+            elif w in _TENS:
+                current += _TENS[w]
+            elif w == "hundred":
+                current = max(current, 1) * 100
+            else:
+                total += max(current, 1) * _BIG[w]
+                current = 0
+        values.append(float(total + current))
+    return values
+
+
+def _flatten(value, key: str = "") -> list:
+    """[(number, scalable)] from a payload value. `scalable` means a km <-> m style rewrite is fine."""
+    scalable = key.endswith(("_km", "_m", "_ms"))
+    if isinstance(value, bool) or value is None:
+        return []
+    if isinstance(value, (int, float)):
+        return [(float(value), scalable)]
+    if isinstance(value, str):
+        return [(v, False) for v, _ in _digit_numbers(value)]
+    if isinstance(value, dict):
+        return [x for k, v in value.items() for x in _flatten(v, str(k))]
+    if isinstance(value, (list, tuple)):
+        return [x for v in value for x in _flatten(v, key)]
+    return []
+
+
+def _allowed(x: float, decimals: int, allowed: list) -> bool:
+    if x == 0:
+        return True
+    tol = 0.5 * 10 ** (-decimals) + 1e-9      # "25" is fine for 24.5; "24.5" must match exactly
+    for v, scalable in allowed:
+        for s in ((v, v * 1000, v / 1000) if scalable else (v,)):
+            if abs(x - s) <= tol:
+                return True
+    return False
+
+
+def clean_line(text: str) -> str:
+    """Strip markdown, emoji, quotes and extra whitespace from a model reply."""
+    text = (text or "").strip()
+    text = re.sub(r"[*_`#>]+", "", text)
+    text = "".join(ch for ch in text if not (0x1F000 <= ord(ch) or 0x2600 <= ord(ch) <= 0x27BF))
+    text = re.sub(r"\s+", " ", text).strip().strip("\"'\u201c\u201d\u2018\u2019").strip()
+    return text
+
+
+def validate_line(text: str, caption: str, numbers: dict) -> tuple:
+    """(ok, cleaned_text, reason). A line is discarded if it has a number that is not in the data."""
+    line = clean_line(text)
+    if not line:
+        return False, "", "the model sent an empty reply"
+    if len(line.split()) > MAX_WORDS:
+        return False, line, "the reply was too long for a radio call"
+    allowed = _flatten(numbers or {}) + [(v, False) for v, _ in _digit_numbers(caption or "")]
+    bad = []
+    for v, d in _digit_numbers(line):
+        if not _allowed(v, d, allowed):
+            bad.append(v)
+    for v in _word_numbers(line):
+        if not _allowed(v, 0, allowed):
+            bad.append(v)
+    if bad:
+        shown = ", ".join(f"{b:g}" for b in bad[:3])
+        return False, line, f"it contained a number that is not in the data ({shown})"
+    return True, line, ""
+
+
+# ---------------------------------------------------------------- settings
+
+@dataclass
+class LlmSettings:
+    provider: str
+    label: str
+    base_url: str
+    model: str
+    api_key: str
+    local: bool
+    cap_usd: float
+    timeout_s: float
+    token_param: str
+    price_table: dict = field(default_factory=dict)
+
+    @property
+    def host(self) -> str:
+        return urlparse(self.base_url).netloc or self.base_url
+
+
+def resolve_settings(config: dict) -> LlmSettings:
+    llm = config.get("llm") or {}
+    provider = llm.get("provider") if llm.get("provider") in PROVIDERS else DEFAULT_PROVIDER
+    p = PROVIDERS[provider]
+    base_url = (llm.get("base_url") or "").strip() if provider == "custom" else p["base_url"]
+    host = (urlparse(base_url).hostname or "").lower()
+    local = bool(p["local"]) or (provider == "custom" and host in ("localhost", "127.0.0.1", "::1"))
+    key = ((llm.get("api_keys") or {}).get(provider) or "").strip()
+    if local and not key:
+        key = p.get("placeholder_key", "local")
+    model = (llm.get("model") or "").strip() or p["model"]
+    try:
+        cap = max(0.0, float(llm.get("spend_cap_usd", 1.0)))
+    except (TypeError, ValueError):
+        cap = 1.0
+    return LlmSettings(provider=provider, label=p["label"], base_url=base_url, model=model, api_key=key,
+                       local=local, cap_usd=cap, timeout_s=float(llm.get("timeout_s", 6.0) or 6.0),
+                       token_param=p["token_param"], price_table=merge_prices(llm.get("price_table")))
+
+
+def redact(text: str, key: str) -> str:
+    text = str(text)
+    if key and len(key) >= 6:
+        text = text.replace(key, "[key]")
+    return text[:200]
+
+
+def friendly_error(exc: Exception, s: LlmSettings) -> str:
+    """A plain-language reason. Never includes the API key (provider error text can echo part of it)."""
+    name = type(exc).__name__
+    if name == "AuthenticationError" or name == "PermissionDeniedError":
+        return f"{s.label} rejected the API key. Check the key you pasted for {s.label}."
+    if name == "RateLimitError":
+        return f"{s.label} says too many requests or the account is out of credit."
+    if name == "APITimeoutError":
+        return f"{s.label} took longer than {s.timeout_s:g} seconds to answer."
+    if name == "APIConnectionError":
+        if s.local:
+            return f"Could not reach the local model server at {s.host}. Is {s.label} running?"
+        return f"Could not reach {s.host}. Check the internet connection (and the base URL)."
+    if name == "NotFoundError":
+        return f"{s.label} does not know a model called '{s.model}'. Check the model name."
+    if name == "BadRequestError":
+        return f"{s.label} refused the request ({redact(exc, s.api_key)})"
+    return f"The AI call failed ({name})."
+
+
+# ---------------------------------------------------------------- the service
+
+@dataclass
+class CalloutResult:
+    status: str                    # ok, discarded, error, cap, unpriced, no_key, offline, skipped, pending
+    text: Optional[str] = None
+    model: str = ""
+    cost_usd: float = 0.0
+    note: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def to_dict(self) -> dict:
+        return {"status": self.status, "text": self.text, "model": self.model,
+                "cost_usd": round(self.cost_usd, 6), "note": self.note}
+
+
+def default_client_factory(s: LlmSettings):
+    from openai import OpenAI      # imported late so everything else works without the network stack
+    return OpenAI(base_url=s.base_url, api_key=s.api_key, timeout=s.timeout_s, max_retries=0)
+
+
+class CalloutService:
+    """Turns an event into a radio line (or says why not). `get_config` returns the live config dict."""
+
+    def __init__(self, get_config: Callable[[], dict], ledger: SpendLedger,
+                 client_factory: Callable = default_client_factory):
+        self.get_config = get_config
+        self.ledger = ledger
+        self.client_factory = client_factory
+        self.last_error = ""            # shown in the banner until the next success or settings change
+        self.local_reachable: Optional[bool] = None   # None = not checked yet
+
+    def settings(self) -> LlmSettings:
+        return resolve_settings(self.get_config())
+
+    def settings_changed(self) -> None:
+        self.last_error = ""
+        self.local_reachable = None
+
+    # -- state for the banners and the status line
+    def rates(self, s: Optional[LlmSettings] = None) -> Optional[tuple]:
+        s = s or self.settings()
+        return (0.0, 0.0) if s.local else rates_for(s.model, s.price_table)
+
+    def state(self, s: Optional[LlmSettings] = None) -> str:
+        s = s or self.settings()
+        if s.local:
+            return "offline" if self.local_reachable is False else ("error" if self.last_error else "ok")
+        if not s.api_key:
+            return "no_key"
+        rates = self.rates(s)
+        if rates is None:
+            return "unpriced"
+        if not self.ledger.allow(s.cap_usd, rates, 600, MAX_TOKENS):
+            return "cap"
+        return "error" if self.last_error else "ok"
+
+    def precheck(self) -> Optional[CalloutResult]:
+        """A reason not to call at all, or None. Cheap; runs for every event before queuing."""
+        s = self.settings()
+        st = self.state(s)
+        if st in ("no_key", "unpriced", "cap", "offline"):
+            return CalloutResult(st, model=s.model)
+        return None
+
+    # -- the call itself (blocking; run it in a thread)
+    def call(self, event: dict, persona: str) -> CalloutResult:
+        s = self.settings()
+        pre = self.precheck()
+        if pre is not None:
+            return pre
+        rates = self.rates(s)
+        messages = build_messages(persona, event)
+        prompt_chars = sum(len(m["content"]) for m in messages)
+        if not s.local and not self.ledger.allow(s.cap_usd, rates, prompt_chars, MAX_TOKENS):
+            return CalloutResult("cap", model=s.model)
+
+        try:
+            client = self.client_factory(s)
+            resp = self._complete(client, s, messages)
+        except Exception as exc:  # noqa: BLE001 - any failure falls back to the factual caption
+            name = type(exc).__name__
+            log.warning("AI call failed: %s: %s", name, redact(exc, s.api_key))
+            self.last_error = friendly_error(exc, s)
+            if name == "APIConnectionError" and s.local:
+                self.local_reachable = False
+            return CalloutResult("error", model=s.model, note=self.last_error)
+
+        usage = getattr(resp, "usage", None)
+        pt = getattr(usage, "prompt_tokens", None)
+        ct = getattr(usage, "completion_tokens", None)
+        if pt is None or ct is None:       # no usage reported: assume the worst so the cap stays safe
+            pt, ct = prompt_chars // 4, MAX_TOKENS
+        cost = 0.0 if s.local else self.ledger.add(rates, pt, ct)
+        self.last_error = ""
+        self.local_reachable = True if s.local else self.local_reachable
+
+        try:
+            content = resp.choices[0].message.content
+        except (AttributeError, IndexError, TypeError):
+            content = ""
+        ok, line, reason = validate_line(content or "", event["caption"], event.get("numbers") or {})
+        if not ok:
+            log.info("Discarded a radio line: %s", reason)
+            return CalloutResult("discarded", model=s.model, cost_usd=cost, note=reason,
+                                 prompt_tokens=pt, completion_tokens=ct)
+        return CalloutResult("ok", text=line, model=s.model, cost_usd=cost,
+                             prompt_tokens=pt, completion_tokens=ct)
+
+    def _complete(self, client, s: LlmSettings, messages: list):
+        kwargs = {"model": s.model, "messages": messages, s.token_param: MAX_TOKENS}
+        try:
+            return client.chat.completions.create(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            # Providers disagree on max_tokens vs max_completion_tokens. A 400 about it is rejected
+            # before anything is generated, so retrying with the other name costs nothing.
+            text = str(exc)
+            other = "max_tokens" if s.token_param == "max_completion_tokens" else "max_completion_tokens"
+            if type(exc).__name__ == "BadRequestError" and (s.token_param in text or other in text):
+                kwargs.pop(s.token_param)
+                kwargs[other] = MAX_TOKENS
+                return client.chat.completions.create(**kwargs)
+            raise
+
+    # -- helpers for the Settings panel
+    def list_models(self) -> list:
+        s = self.settings()
+        if not s.api_key:
+            raise ValueError("Paste an API key first.")
+        client = self.client_factory(s)
+        return sorted(m.id for m in client.models.list())
+
+    def probe_local(self) -> Optional[bool]:
+        """Is the local model server answering? None when a cloud provider is selected."""
+        s = self.settings()
+        if not s.local:
+            self.local_reachable = None
+            return None
+        try:
+            req = urllib.request.Request(s.base_url.rstrip("/") + "/models")
+            with urllib.request.urlopen(req, timeout=1.5):
+                pass
+            self.local_reachable = True
+        except Exception:  # noqa: BLE001
+            self.local_reachable = False
+        return self.local_reachable
+
+    def status(self, krpc_connected: bool) -> dict:
+        s = self.settings()
+        rates = self.rates(s)
+        spent = 0.0 if s.local else self.ledger.spent
+        return {
+            "state": self.state(s),
+            "message": self.last_error,
+            "provider": s.provider, "label": s.label, "model": s.model, "local": s.local,
+            "base_url": s.base_url, "host": s.host,
+            "has_key": bool(s.api_key) and not (s.local and s.api_key in ("lm-studio", "ollama", "local")),
+            "spent_usd": round(spent, 6), "cap_usd": s.cap_usd,
+            "remaining_usd": round(max(0.0, s.cap_usd - spent), 6),
+            "priced": rates is not None,
+            "vram_warning": bool(s.local and krpc_connected),
+        }
+
+
+# ---------------------------------------------------------------- transcript (JSONL on disk)
+
+class Transcript:
+    """Appends one JSON line per event and per radio line under data/missions/, as the flight goes."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self._epoch = None
+        self._path: Optional[Path] = None
+        self._lock = threading.Lock()
+
+    def write(self, epoch: int, record: dict) -> None:
+        with self._lock:
+            try:
+                if epoch != self._epoch or self._path is None:
+                    self.folder.mkdir(parents=True, exist_ok=True)
+                    self._path = self.folder / f"{datetime.now():%Y%m%d-%H%M%S}_flight.jsonl"
+                    n = 1
+                    while self._path.exists():       # two flights in one second
+                        n += 1
+                        self._path = self.folder / f"{datetime.now():%Y%m%d-%H%M%S}_flight_{n}.jsonl"
+                    self._epoch = epoch
+                with open(self._path, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            except OSError:
+                log.warning("Could not write the mission transcript to %s", self.folder)
+
+
+# ---------------------------------------------------------------- queue between the log and the LLM
+
+class CalloutRunner:
+    """Takes new log entries, asks the LLM in the background, and writes the answer back onto the
+    entry. The 10 Hz detector loop never waits on it. At most QUEUE_LIMIT calls wait their turn; if
+    more pile up the oldest are dropped (their factual caption is already in the log)."""
+
+    def __init__(self, monitor, service: CalloutService, transcript: Transcript,
+                 get_persona: Callable[[], str]):
+        self.monitor = monitor
+        self.service = service
+        self.transcript = transcript
+        self.get_persona = get_persona
+        self._queue: deque = deque()
+        self._wake: Optional[asyncio.Event] = None
+
+    def _finish(self, entry_id: int, epoch: int, result: CalloutResult) -> None:
+        updated = self.monitor.update_callout(entry_id, epoch, result.to_dict())
+        if updated is not None and result.status in ("ok", "discarded", "error"):
+            self.transcript.write(epoch, {
+                "kind": "callout", "id": entry_id, "status": result.status, "text": result.text,
+                "model": result.model, "cost_usd": round(result.cost_usd, 6), "note": result.note,
+                "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens})
+
+    def submit(self, entry: dict, epoch: int) -> None:
+        """Called once for each new log entry (from the event loop; must not block)."""
+        self.transcript.write(epoch, {k: entry[k] for k in ("id", "type", "ts", "met", "caption", "numbers")}
+                              | {"kind": "event"})
+        pre = self.service.precheck()
+        if pre is not None:
+            self._finish(entry["id"], epoch, pre)
+            return
+        self.monitor.update_callout(entry["id"], epoch, CalloutResult("pending").to_dict())
+        while len(self._queue) >= QUEUE_LIMIT:
+            old_id, old_epoch, _ = self._queue.popleft()
+            self._finish(old_id, old_epoch, CalloutResult("skipped", note="too many events at once"))
+        self._queue.append((entry["id"], epoch, {k: entry[k] for k in ("type", "caption", "numbers")}))
+        if self._wake is not None:
+            self._wake.set()
+
+    async def run(self) -> None:
+        self._wake = asyncio.Event()
+        if self._queue:
+            self._wake.set()
+        while True:
+            await self._wake.wait()
+            self._wake.clear()
+            while self._queue:
+                entry_id, epoch, event = self._queue.popleft()
+                if epoch != self.monitor.epoch:
+                    continue                      # a new launch cleared the log while this waited
+                try:
+                    result = await asyncio.to_thread(self.service.call, event, self.get_persona())
+                except Exception as exc:  # noqa: BLE001 - never let the worker die
+                    log.error("Callout worker error: %s", type(exc).__name__)
+                    result = CalloutResult("error", note="The AI call failed.")
+                self._finish(entry_id, epoch, result)

@@ -12,9 +12,10 @@ Everything a brand-new chat with zero memory needs to continue JebCom. Read `PLA
 |---|---|
 | 0. Skeleton + `tools/krpc_ping.py` | Done, verified by Noah. |
 | 1. Telemetry dashboard + mock mode + live kRPC | Done, verified live by Noah (GUI, kRPC connection, and the live-test fixes below). |
-| 2. Event detection | **Built, tests pass, checked end to end in mock mode on a spare port. Waiting for Noah to confirm** (his own run of `pytest` and the dashboard; the optional real KSP launch is not tested yet). |
-| 3. LLM callouts (cloud default, dollar cap) | **NEXT. Not started.** See "Phase 3: what to do next". |
-| 4 voice/radio/Kerbal mode, 5 debrief, 6 optional autopilot | Not started. |
+| 2. Event detection | Done. Noah asked to move on to Phase 3 (mock launch and crash checked; a real KSP launch with the log is still untested). |
+| 3. LLM callouts (cloud default, dollar cap) | **Built, tests pass, checked end to end against a fake local OpenAI-compatible server. NOT tested with a real cloud key or a real local model. Waiting for Noah to confirm.** |
+| 4. Voice, radio effect, Kerbal mode | **NEXT. Not started.** See "Phase 4: what to do next". |
+| 5 debrief, 6 optional autopilot | Not started. |
 
 Project name is **JebCom** (package `jebcom`). `PLAN.md` still says "Kerbal CapCom" / `capcom` in its body; read those as JebCom / `jebcom`. That rename is the only change from the original prompt.
 
@@ -25,7 +26,7 @@ Project name is **JebCom** (package `jebcom`). `PLAN.md` still says "Kerbal CapC
 | One-time setup | Double-click `setup.bat` (installs uv if missing, makes `.venv` on a managed Python 3.12, installs packages, downloads Kokoro models into `voices\`, copies `config.example.yaml` to `config.yaml`). |
 | Run the app | Double-click `run.bat`; browser opens http://127.0.0.1:7865. Keep the black window open; close it to stop. |
 | Mock vs real | The "Mock mode" switch in the dashboard's Telemetry Source panel. Mock replays `fixtures/mock_launch.json` (orbital launch) or `mock_crash.json`, at 1x or 2x, with Restart. Real mode connects to kRPC at 127.0.0.1:50000 and needs KSP in a flight scene (the pad counts). Mock is the default (`mock_mode: true`). The choice is saved to `config.yaml`. |
-| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (68 pass) |
+| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (109 pass) |
 | kRPC connection check | `.\.venv\Scripts\python.exe tools\krpc_ping.py` (prints server version, vessel, altitude for 10 s; prints a checklist if it cannot connect) |
 | Diagnose a wrong live number | `.\.venv\Scripts\python.exe tools\krpc_probe.py` (read-only: raw vs displayed stage, speed in both frames, three altitude candidates, every decouple stage's fuel). Compare with what KSP shows. |
 | Regenerate fixtures | `.\.venv\Scripts\python.exe tools\make_fixtures.py` (also validates every row) |
@@ -47,7 +48,9 @@ pytest.ini               pythonpath=. so tests import jebcom.
 .cursor/rules/jebcom.mdc Always-on rules for every chat.
 jebcom/__init__.py       __version__ = "0.1.0"
 jebcom/telemetry.py      Telemetry dataclass; MockAdapter; KrpcAdapter (thread, ~10 Hz streams); helper functions build_core_streams / build_fuel_streams / read_telemetry / ksp_stage_number / percent (module-level so tests can use fake kRPC objects); TelemetrySource (owns the active adapter + connection status).
-jebcom/events.py         Phase 2. EventConfig (thresholds), Event, EventDetector (pure Python, no kRPC import), MissionMonitor (one detector + the in-memory mission log, thread-safe).
+jebcom/events.py         Phase 2. EventConfig (thresholds), Event, EventDetector (pure Python, no kRPC import), MissionMonitor (one detector + the in-memory mission log, thread-safe; entries carry `rev` and `callout`).
+jebcom/prices.py         Phase 3. DistillStudio price table, `rates_for`, `merge_prices`, `SpendLedger` (saved in data/spend.json).
+jebcom/callouts.py       Phase 3. PROVIDERS, personas, SYSTEM_PROMPT, number validation, LlmSettings, CalloutService (call, state, status, list_models, probe_local), Transcript (JSONL), CalloutRunner (queue + worker).
 jebcom/app.py            FastAPI app. /api/settings (GET/POST), /api/reconnect, /api/mock/restart, /ws (10 Hz JSON {status, telemetry, events, log_epoch}), static files from web/. A server-side asyncio task (`event_loop`, started in `lifespan`) feeds the detector at ~10 Hz. Logs to data/jebcom.log.
 web/index.html           Dashboard layout.
 web/style.css            KSP-inspired look (gunmetal panels, rivets, orange/green), bundled @font-face.
@@ -59,12 +62,14 @@ tools/krpc_ping.py       Phase 0 connection test.
 tools/krpc_probe.py      Read-only live diagnostic.
 tools/make_fixtures.py   Generates and validates both fixtures.
 tests/test_telemetry.py  7 tests: fixtures valid, launch story, crash ends landed, bad rows rejected, interpolation, mock replay.
-tests/test_krpc_adapter.py  10 tests with fake kRPC objects (speed frame, KSP stage number, solid+liquid fuel per stage, pod altitude and its fallback, stream cleanup, angular speed).
-tests/test_events.py     52 tests: both fixtures fed at 10 Hz (each event once, in order, at the right times; crash ends in a crash), hand-built snapshots for every event type, None handling, rate limits, new-launch reset, config overrides, MissionMonitor log.
+tests/test_krpc_adapter.py  11 tests with fake kRPC objects (speed frame, KSP stage number, solid+liquid fuel per stage, pod altitude and its fallback, stream cleanup, angular speed and its failure).
+tests/test_events.py     53 tests: both fixtures fed at 10 Hz (each event once, in order, at the right times; crash ends in a crash), hand-built snapshots for every event type, None handling, rate limits, new-launch reset, config overrides, MissionMonitor log and radio-line updates.
+tests/test_prices.py     7 tests: table rates, longest-match, unknown model is None, user rows, ledger cap and persistence.
+tests/test_callouts.py   31 tests with a fake OpenAI client: number validation, prompt/personas, settings and per-provider keys, spend cap, unpriced/no-key/offline fallbacks, error messages never contain the key, queue overflow, transcript.
 voices/  data/           Gitignored. Kokoro models; logs and (later) mission files.
 ```
 
-Not created yet (per the PLAN.md layout): `callouts.py`, `prices.py`, `tts.py`, `radio.py`, `debrief.py`, `autopilot.py`, `pronunciations.yaml`.
+Not created yet (per the PLAN.md layout): `tts.py`, `radio.py`, `debrief.py`, `autopilot.py`, `pronunciations.yaml`.
 
 `Telemetry` fields (all emitted identically by mock and kRPC): `t, vessel_name, situation, body, mean_altitude, surface_altitude, speed, horizontal_speed, vertical_speed, g_force, dynamic_pressure (Pa), atmosphere_density, apoapsis_altitude, periapsis_altitude (both above sea level), atmosphere_depth, throttle (0-1), current_stage, available_thrust, liquid_fuel_pct, stage_fuels ([[stage, pct], ...]), pitch, heading, roll, angular_speed (rad/s, Phase 2)`. `situation` is one of `pre_launch, flying, sub_orbital, orbiting, escaping, landed, splashed, docked`.
 
@@ -78,7 +83,7 @@ Not created yet (per the PLAN.md layout): `callouts.py`, `prices.py`, `tts.py`, 
 6. **Mock and kRPC emit the identical `Telemetry` dataclass.** Fixtures are validated against its fields (unknown or missing fields rejected).
 7. **Fixtures are generated** by `tools/make_fixtures.py` from keypoint curves, so numbers are self-consistent (vertical speed is the derivative of altitude, Q = 0.5 rho v^2). This already caught a real bug (apoapsis below altitude after liftoff). Mock timeline: pad until t=5 s, throttle up 5-6 s, `situation` leaves `pre_launch` at t=6; max-Q peak about t=45.5 s (24.5 kPa, ~5.2 km); staging 2→1 at t=70 and 1→0 at t=266; throttle to 0 at t=150 (first MECO); burn 268-325 s; periapsis passes 70 km at about t=318 (`orbiting`); crash fixture: engine cut at t=45, hard impact at t=112.5 (`landed`, g spike 21.5). The mock rocket starts at `current_stage = 2` and liftoff does not change the stage, so liftoff is not also a staging event.
 8. **Mock mode is the default**, and the dashboard works with no API key and no KSP. Settings changes are saved to the gitignored `config.yaml`.
-9. **Look and feel.** Gunmetal panels with CSS rivets, KSP-like orange and green, Exo 2 (UI) and Share Tech Mono (numbers) bundled offline with OFL texts. Navball, altimeter tape, staging stack are original canvas/DOM drawings. No official KSP art, logos, Kerbal likenesses, or sounds. Persona, Mute, and the LLM/voice panel are disabled placeholders.
+9. **Look and feel.** Gunmetal panels with CSS rivets, KSP-like orange and green, Exo 2 (UI) and Share Tech Mono (numbers) bundled offline with OFL texts. Navball, altimeter tape, staging stack are original canvas/DOM drawings. No official KSP art, logos, Kerbal likenesses, or sounds. (Phase 3 made Persona and the AI settings real; Mute and the voice/radio controls are still disabled placeholders.)
 10. **Port 7865**, bound to 127.0.0.1 (DistillStudio uses 7861).
 11. **Git:** repo initialized locally on `main`. Commits use the author "JebCom Dev <jebcom@localhost>" passed with `git -c`, because no git identity is configured and Noah's global config must not be changed. `config.yaml`, `voices/`, `data/`, `.venv/` are gitignored. Remote: `origin` = https://github.com/cherubuffs-ops/JebCom.git, branch `main` (pushed). Ask before pushing anywhere else.
 
@@ -141,7 +146,11 @@ Max Q: "Max Kyoo"
 - No favicon (harmless 404). `web/screenshot.png` does not exist (README placeholder).
 - `run.bat` opens the browser immediately; the page now retries until the server answers (fixed after Phase 2), and the server sends `Cache-Control: no-cache` so a cached old `app.js` cannot hide an update. After any Python change, close the run.bat window and start it again.
 - Crash fixture peak Q (75 kPa) is unrealistic; harmless for tests.
-- Not built yet: LLM, price table, TTS, radio, Kerbal mode, debrief, autopilot.
+- **Phase 3 not yet tried with a real provider.** The provider base URLs, the `max_tokens` / `max_completion_tokens` handling, and `GET /models` for Find models are written from memory of the providers' docs and were only tested against a fake server and fake clients. The December 2026 model names (`deepseek-flash`, `gemini-3.5-flash-lite`, `gpt-6-luna`) come from the plan and DistillStudio and could not be checked here. If a real call fails, read `data/jebcom.log` and the banner, then fix from the provider's official docs, not by guessing. No real local model (LM Studio / Ollama) was tried either.
+- A radio line that arrives after Noah switches provider or model is billed to the model that was called, not the new one; harmless but possible.
+- The cap uses a rough worst case (4 characters per token). Providers that count reasoning tokens inside `completion_tokens` are covered because real usage is billed afterwards.
+- Reset-spend has no history; there is no per-flight or per-day breakdown.
+- Not built yet: TTS, radio, Kerbal mode, debrief, autopilot.
 
 ## Phase 2 decisions (event detection)
 
@@ -156,6 +165,19 @@ Max Q: "Max Kyoo"
 26. **Server loop and websocket.** One `asyncio` task in `app.py` feeds a single `MissionMonitor` at 10 Hz whether or not a browser is open. `/ws` sends `{status, telemetry, events, log_epoch}`: each event has a global increasing `id`; a new `log_epoch` tells the browser to clear its log; the browser ignores ids it has already shown, so reconnects never duplicate rows. The log row shows time since liftoff (`T+mm:ss`, or `T-  --:--` before liftoff).
 27. **Thresholds** live in `EventConfig` (defaults in code) and are overridable under `events:` in `config.yaml`; `config.example.yaml` lists them all. Unknown keys are logged and ignored.
 
-## Phase 3: what to do next
+## Phase 3 decisions (LLM callouts)
 
-Do not start until Noah confirms Phase 2 works. Re-read Phase 3 and the "LLM" section of `PLAN.md` first. Highlights: `prices.py` (copy DistillStudio's `DEFAULT_PRICE_TABLE` / `rates_for`; unknown cloud models are never $0), `callouts.py` (system prompt, persona, number validation, spend cap, factual-caption fallback), Settings for provider/model/key/cap/persona, JSONL transcript under `data/missions/`, the "LLM offline" banner, and the VRAM warning. Hook in at `MissionMonitor.process` / the `event_loop` in `app.py`: events must still appear instantly as factual captions, and the LLM line must follow asynchronously (do not block the 10 Hz loop). Events already carry `numbers` for the prompt. `config.example.yaml` already has the `llm:` keys; the `persona` key exists but nothing reads it yet.
+28. **Flow.** Event detector logs the factual caption instantly. `CalloutRunner.submit` (called from the 10 Hz `event_loop` in `app.py`, never blocks) marks the entry `pending` and queues it. One background worker calls `CalloutService.call` in a thread and attaches the result to the entry (`entry["callout"]`). At most 4 calls wait; older ones are dropped with status `skipped` (their caption is already logged). A flight that was cleared (new launch) while a call was waiting is ignored.
+29. **Callout statuses** (`entry["callout"]["status"]`): `pending`, `ok` (has `text`, `model`, `cost_usd`), `discarded` (the reply contained a number that was not in the data; billed, not shown), `error` (timeout, bad key, etc.; plain message in `note`), `skipped` (queue overflow), and four "reasons not to call at all" that the UI hides because a banner covers them: `no_key`, `offline` (local server not answering), `cap`, `unpriced`. In every non-`ok` case the factual caption is what stays in the log. Phase 4 should speak `callout.text` if `status == "ok"`, else the caption.
+30. **Number validation** (`callouts.validate_line`): every digit number and every spelled-out number in the reply must match a number in the payload or the caption. Rounding is allowed to the precision written ("25" is fine for 24.5; "24.9" is not). km <-> m (and m/s <-> km/s) rewrites are allowed only for payload keys ending `_km`, `_m`, `_ms`. A lone "one" is ignored (ordinary word); 0 is always allowed. Spoken decimals ("twenty four point five") are rejected on purpose; the prompt asks for digits. Also rejected: empty reply, more than 45 words. Markdown, emoji and quotes are stripped first.
+31. **Prices** (`prices.py`): `DEFAULT_PRICE_TABLE`, `PRICE_SOURCES`, `DISCLAIMER` copied from DistillStudio's `pricing.py` (checked December 5, 2026; the zip is in Noah's Downloads). `rates_for` is DistillStudio's exact-then-longest-key match. Unknown cloud models return None and are never called (state `unpriced`) until Noah adds a price row (stored under `llm.price_table` in `config.yaml`, user rows win over defaults). DistillStudio's legacy-price merging was not copied (JebCom has no old rows to migrate). Local providers (LM Studio, Ollama, or a `custom` base URL pointing at localhost) are free, decided by provider not model name.
+32. **Spend cap** (`prices.SpendLedger`): before each cloud call the worst case (prompt chars / 4 tokens in, 120 tokens out) must fit under the cap; otherwise state `cap`, no call. After each call the real `usage` tokens are priced and added; if the provider sends no usage the call is billed at the worst case. Total is saved in `data/spend.json` so restarting does not reset it; the dashboard has a "Reset spend" button (with a confirm). The cap and the price table are only as accurate as the numbers entered (disclaimer is in the Prices panel).
+33. **Keys.** Stored per provider in `config.yaml` under `llm.api_keys` (gitignored). A key is only ever sent to its own provider's base URL; `llm.base_url` is only used by the `custom` provider, so switching provider can never send a key somewhere else. The API never returns a key (only `has_key`). Provider error text can echo part of a key, so UI messages use fixed friendly sentences and the log redacts the key. Older single `llm.api_key` configs are migrated.
+34. **Call details.** Official `openai` library, `max_retries=0`, timeout `llm.timeout_s` (default 6 s), `max_tokens` 120 (OpenAI provider uses `max_completion_tokens`; on a 400 about the parameter name it retries once with the other name, which costs nothing because it was rejected). `temperature` is not sent (some models reject it). Prompt: `callouts.SYSTEM_PROMPT` + persona text; user message = event type, caption, numbers JSON. Personas: `calm_flight_director` (default) and `panicking_intern`, picked in the dashboard (`config["persona"]`).
+35. **Providers** (`callouts.PROVIDERS`): deepseek (default, `deepseek-flash`), gemini, openai, xai, anthropic, lmstudio, ollama, custom. Base URLs are the providers' OpenAI-compatible endpoints from memory of their docs: DeepSeek `https://api.deepseek.com`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai/`, OpenAI `https://api.openai.com/v1`, xAI `https://api.x.ai/v1`, Anthropic `https://api.anthropic.com/v1/`, LM Studio `http://127.0.0.1:1234/v1`, Ollama `http://127.0.0.1:11434/v1`. **Not yet verified with a real key** (see Known issues). "Find models" calls `GET /models`.
+36. **Status and banners.** `service.status()` rides along on every websocket message as `llm`. UI banners (top of page): "Voice of mission control is offline - events are still being logged" (no key, or local server not answering; local server is probed every 4 s), spend cap reached, unpriced model, last error. A persistent VRAM warning shows when a local provider is selected and kRPC is connected (the plan's "or a KSP process is visible" check was not built; connected kRPC only).
+37. **Mission transcript.** Every event and every radio line is appended as JSON lines to `data/missions/<timestamp>_flight.jsonl`, one file per flight (a new launch starts a new file). The in-memory log is `MissionMonitor.entries`. Log entries now carry `rev` and `callout`; `/ws` sends entries that are new or changed since the client's last `rev`, and the browser updates rows by id.
+
+## Phase 4: what to do next
+
+Do not start until Noah confirms Phase 3. Re-read Phase 4 in `PLAN.md` and "Kokoro voice notes" above (Noah's decisions there override the plan defaults: voice `bm_george`, speed 0.9, `lang="en-gb"`, 4 onnxruntime threads, per-sentence synthesis with configurable gaps, `pronunciations.yaml`). Speak `callout.text` when `status == "ok"`, else the caption. Hook in `CalloutRunner._finish` (the moment a radio line is final) and for captions when no LLM line will come (status `no_key`, `offline`, `cap`, `unpriced`, `error`, `discarded`). Callouts must never overlap; a real callout cuts babble. The Mute button and the voice controls in the Voice & AI panel are still disabled placeholders.

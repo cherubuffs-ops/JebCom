@@ -1,6 +1,6 @@
 # JebCom
 
-An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 2 of 6, telemetry dashboard, mock mode and flight event detection. No voice or AI callouts yet.)
+An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 3 of 6: telemetry dashboard, mock mode, flight event detection and AI-written radio lines in the log. No spoken voice yet.)
 
 ![JebCom dashboard screenshot placeholder](web/screenshot.png)
 
@@ -17,6 +17,14 @@ An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 2 of 
 
 ## The Mission Log
 The Mission Log on the dashboard writes one plain line for each flight event, with the time since liftoff: liftoff, max-Q, staging, MECO (main engine cutoff), SECO (second engine cutoff), low fuel, leaving the atmosphere, reentry, orbit achieved, tumble, and crash or touchdown. The lines are written by plain code, not by an AI. The log clears when you start a new launch. The limits (for example the low-fuel percentage and the tumble rate) are listed under `events:` in `config.example.yaml`; copy any you want to change into your `config.yaml`.
+
+## AI radio lines (optional)
+Under each event in the Mission Log, a cheap AI model can add a short radio-style line in a persona you pick (Calm Flight Director or Panicking Intern). The dashboard, mock mode and the plain captions work with no key at all.
+- **Cloud (default):** pick a provider (DeepSeek, Google Gemini, OpenAI, xAI, Anthropic, or a custom OpenAI-compatible URL), paste its API key under Voice & AI, and set a **spend cap**. Cheap presets: `deepseek-flash`, `gemini-3.5-flash-lite`, `gpt-6-luna`. Each provider keeps its own key, and a key is only ever sent to its own provider. JebCom stops calling when the next call could pass the cap, and the running total is saved so restarting does not reset it. A model that is not in the price list is never called until you enter its price.
+- **Local (optional):** LM Studio or Ollama. It costs nothing, but KSP with big texture mods already fills most of a 16 GB video card, so use a tiny 1.5 to 3 billion parameter model, or stay on the cloud. JebCom shows a warning when a local model is chosen while KSP is connected.
+- **Safety:** the AI is only given the event and a few real numbers, never the raw telemetry. If its line contains a number that was not in the data, the line is thrown away and only the plain caption stays. If anything fails (no key, cap reached, timeout), the caption is still logged.
+- **Prices:** the default price table is a reference copy from about early December 2026. Providers change prices, and the spend cap is only as accurate as those numbers, so check your provider's pricing page and correct any row that has moved (Voice & AI, Prices).
+- Every event and radio line is also saved as a text file under `data/missions/`.
 
 ## kRPC 0.8.0 gotcha
 Connect over TCP/IP on port 50000. Port 50001 is WebSockets, not a stream port. Old kRPC tutorials (0.7 and earlier) are wrong about this.

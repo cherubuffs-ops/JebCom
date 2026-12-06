@@ -207,7 +207,6 @@ function drawTape() {
 
 // ---------------------------------------------------------------- mission log
 let logEpoch = null;     // changes when the server starts a new flight (log cleared)
-let lastEventId = 0;     // so a reconnect never duplicates rows
 const EVENT_CLASS = {
   liftoff: "ok", orbit_achieved: "ok", max_q: "warn", low_fuel: "warn", tumble: "warn",
   reentry: "warn", crash: "bad",
@@ -218,28 +217,170 @@ function fmtMet(met) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
   return `T+${h ? h + ":" : ""}${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
 }
+const logRows = new Map();   // event id -> { say } so a radio line can be added to its row later
+function renderSay(el, c) {
+  // c = the radio-line result for this event, or null. Always textContent, never innerHTML.
+  el.textContent = ""; el.className = "log-say"; el.hidden = false;
+  if (!c || ["no_key", "offline", "cap", "unpriced"].includes(c.status)) { el.hidden = true; return; }
+  if (c.status === "pending") { el.className = "log-say dim"; el.textContent = "radio line..."; return; }
+  if (c.status === "ok") {
+    el.textContent = "\u201C" + c.text + "\u201D";
+    const meta = document.createElement("span"); meta.className = "meta";
+    meta.textContent = c.model + (c.cost_usd > 0 ? " \u00B7 $" + c.cost_usd.toFixed(5) : " \u00B7 free");
+    el.appendChild(meta); return;
+  }
+  el.className = "log-say dim";
+  if (c.status === "discarded") el.textContent = "Radio line discarded: " + c.note + ".";
+  else if (c.status === "skipped") el.textContent = "No radio line (" + c.note + ").";
+  else el.textContent = "No radio line: " + (c.note || "the AI call failed") + (c.note.endsWith(".") ? "" : ".");
+}
 function updateLog(msg) {
   const box = $("logBox");
   if (msg.log_epoch !== logEpoch) {
-    logEpoch = msg.log_epoch; lastEventId = 0;
+    logEpoch = msg.log_epoch; logRows.clear();
     box.innerHTML = '<div class="log-empty">No events yet. Liftoff, max-Q, staging and the rest appear here as they happen.</div>';
   }
-  const fresh = (msg.events || []).filter((e) => e.id > lastEventId);
+  const fresh = msg.events || [];
   if (!fresh.length) return;
   const empty = box.querySelector(".log-empty");
   if (empty) empty.remove();
   const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
-  for (const e of fresh) {
-    const row = document.createElement("div");
-    row.className = "log-row " + (EVENT_CLASS[e.type] || "");
-    const time = document.createElement("span"); time.className = "log-time"; time.textContent = fmtMet(e.met);
-    const cap = document.createElement("span"); cap.className = "log-cap"; cap.textContent = e.caption;
-    row.append(time, cap);
-    box.appendChild(row);
-    lastEventId = e.id;
+  for (const e of fresh) {          // new rows, or a row whose radio line just arrived
+    let r = logRows.get(e.id);
+    if (!r) {
+      const row = document.createElement("div");
+      row.className = "log-row " + (EVENT_CLASS[e.type] || "");
+      const time = document.createElement("span"); time.className = "log-time"; time.textContent = fmtMet(e.met);
+      const body = document.createElement("div"); body.className = "log-body";
+      const cap = document.createElement("div"); cap.className = "log-cap"; cap.textContent = e.caption;
+      const say = document.createElement("div"); say.className = "log-say"; say.hidden = true;
+      body.append(cap, say); row.append(time, body);
+      box.appendChild(row);
+      r = { say }; logRows.set(e.id, r);
+    }
+    renderSay(r.say, e.callout);
   }
   if (stick) box.scrollTop = box.scrollHeight;
 }
+
+// ---------------------------------------------------------------- Voice & AI (Phase 3)
+let llm = null;               // last /api/llm view (settings)
+let llmFetchedModels = [];
+const money = (x) => "$" + (x < 1 ? x.toFixed(4) : x.toFixed(2));
+
+function applyLlmStatus(s) {
+  // Banners and the spend line follow the live status that rides along with every websocket message.
+  if (!s) return;
+  const b = $("llmBanner");
+  let text = "";
+  if (s.state === "no_key") text = "Voice of mission control is offline \u2014 events are still being logged. Paste an API key under Voice & AI (or pick a local model) to get radio callouts.";
+  else if (s.state === "offline") text = `Voice of mission control is offline \u2014 no local model answering at ${s.host}. Start ${s.label.replace(" (local)", "")}, or pick a cloud provider. Events are still being logged.`;
+  else if (s.state === "cap") text = `Spend cap reached (${money(s.spent_usd)} of ${money(s.cap_usd)}). Events are still logged as plain captions. Raise the cap under Voice & AI to continue.`;
+  else if (s.state === "unpriced") text = `No price is set for "${s.model}", so it will not be called. Add its price under Voice & AI, Prices.`;
+  else if (s.state === "error") text = s.message;
+  if (b.hidden !== !text) b.hidden = !text;
+  set("llmBanner", text);
+  const cls = "banner" + (s.state === "cap" || s.state === "error" ? " bad" : "");
+  if (b.className !== cls) b.className = cls;
+  const v = $("vramBanner");
+  if (v.hidden !== !s.vram_warning) v.hidden = !s.vram_warning;
+  set("vramBanner", s.vram_warning
+    ? "Heads up: KSP with 4K textures already uses about 13 of your 16 GB of video memory. A local AI model may make the game stutter or crash. Prefer the cloud default, or a tiny 1.5\u20133B model."
+    : "");
+  set("spendText", s.local ? `${s.label}: no cost` : `${s.label} \u00B7 ${s.model} \u00B7 spent ${money(s.spent_usd)} of ${money(s.cap_usd)} (${money(s.remaining_usd)} left)`);
+  set("keyState", s.local ? "(not needed for a local model)" : s.has_key ? "key saved \u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" : "no key saved for this provider");
+}
+
+function renderPrices() {
+  if (!llm) return;
+  const rows = Object.entries(llm.price_table).sort((a, b) => a[0].localeCompare(b[0]));
+  const t = $("priceTable"); t.textContent = "";
+  const head = t.insertRow(); ["model", "input", "output"].forEach((h) => { const th = document.createElement("th"); th.textContent = h; head.appendChild(th); });
+  for (const [name, [pin, pout]] of rows) {
+    const tr = t.insertRow(); tr.className = "pick" + (name === $("llmModel").value.trim() ? " current" : "");
+    const edited = name in llm.price_overrides;
+    [name + (edited ? "  (edited)" : ""), pin.toFixed(2), pout.toFixed(2)].forEach((txt, i) => {
+      const td = tr.insertCell(); td.textContent = txt; if (edited && i === 0) td.className = "edited";
+    });
+    tr.onclick = () => { $("priceModel").value = name; $("priceIn").value = pin; $("priceOut").value = pout; };
+  }
+  $("priceDisclaimer").textContent = `${llm.disclaimer} Defaults checked ${llm.prices_checked_on}. Click a row to edit it. A model that is not in this list is never called until you add its price.`;
+  $("priceSources").textContent = "Price pages: " + llm.price_sources.map(([n, u]) => `${n} ${u}`).join(" | ");
+}
+
+function renderLlm() {
+  if (!llm) return;
+  $("llmProvider").innerHTML = llm.providers.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+  $("llmProvider").value = llm.provider;
+  $("llmModel").value = llm.model;
+  $("llmBase").value = llm.base_url || "";
+  $("llmCap").value = llm.spend_cap_usd;
+  $("llmKey").value = "";
+  $("persona").innerHTML = llm.personas.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
+  $("persona").value = llm.persona;
+  syncProviderRows();
+  renderPrices();
+  applyLlmStatus(llm.status);
+}
+
+function syncProviderRows() {
+  const id = $("llmProvider").value;
+  const p = llm.providers.find((x) => x.id === id) || {};
+  $("llmBaseRow").style.display = id === "custom" ? "" : "none";
+  $("llmKeyRow").style.display = p.local ? "none" : "";
+  const opts = new Set([...(p.models || []), ...llmFetchedModels]);
+  $("llmModels").innerHTML = [...opts].map((m) => `<option value="${m}">`).join("");
+  $("llmModel").placeholder = p.local ? "the model loaded in the app" : "model name";
+}
+
+async function apiLlm(path, body, method) {
+  const res = await fetch(path, method === "GET" ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const data = await res.json();
+  if (!res.ok) { $("llmMsg").textContent = data.error || "Something went wrong."; return null; }
+  return data;
+}
+async function loadLlm() { llm = await apiLlm("/api/llm", null, "GET"); renderLlm(); }
+
+$("llmProvider").onchange = () => {
+  const p = llm.providers.find((x) => x.id === $("llmProvider").value);
+  llmFetchedModels = [];
+  $("llmModel").value = p.model || "";
+  syncProviderRows();
+  $("llmMsg").textContent = "Press Save AI settings to use this provider.";
+};
+$("llmModel").addEventListener("input", renderPrices);
+$("btnLlmSave").onclick = async () => {
+  const body = { provider: $("llmProvider").value, model: $("llmModel").value, spend_cap_usd: Number($("llmCap").value) };
+  if ($("llmProvider").value === "custom") body.base_url = $("llmBase").value;
+  if ($("llmKey").value.trim()) body.api_key = $("llmKey").value;
+  const data = await apiLlm("/api/llm", body);
+  if (data) { llm = data; renderLlm(); $("llmMsg").textContent = "Saved."; }
+};
+$("btnKeyClear").onclick = async () => {
+  const data = await apiLlm("/api/llm", { provider: $("llmProvider").value, clear_api_key: true });
+  if (data) { llm = data; renderLlm(); $("llmMsg").textContent = "Key removed."; }
+};
+$("btnSpendReset").onclick = async () => {
+  if (!confirm("Reset the spent total back to $0? Do this only if you have started a new budget.")) return;
+  const data = await apiLlm("/api/llm/reset_spend", {});
+  if (data) { llm = data; renderLlm(); $("llmMsg").textContent = "Spend total reset."; }
+};
+$("btnModels").onclick = async () => {
+  $("llmMsg").textContent = "Asking the provider for its model list... (save your key first)";
+  const data = await apiLlm("/api/llm/models", null, "GET");
+  if (data) { llmFetchedModels = data.models; syncProviderRows(); $("llmMsg").textContent = `Found ${data.models.length} models. Click the Model box to pick one.`; }
+};
+$("persona").onchange = async () => {
+  const data = await apiLlm("/api/llm", { persona: $("persona").value });
+  if (data) { llm = data; applyLlmStatus(llm.status); }
+};
+$("btnPriceSave").onclick = async () => {
+  const name = $("priceModel").value.trim();
+  if (!name || $("priceIn").value === "" || $("priceOut").value === "") { $("llmMsg").textContent = "Enter a model name and both prices."; return; }
+  const overrides = Object.assign({}, llm.price_overrides, { [name]: [Number($("priceIn").value), Number($("priceOut").value)] });
+  const data = await apiLlm("/api/llm", { price_overrides: overrides });
+  if (data) { llm = data; renderPrices(); applyLlmStatus(llm.status); $("llmMsg").textContent = `Price saved for ${name}.`; }
+};
 
 // ---------------------------------------------------------------- websocket
 function connectWs() {
@@ -248,6 +389,7 @@ function connectWs() {
     const msg = JSON.parse(ev.data);
     status = msg.status; tel = msg.telemetry;
     updateLog(msg);
+    applyLlmStatus(msg.llm);
     updateBadge(); updateReadouts();
     syncControls();
   };
@@ -303,4 +445,4 @@ $("btnReconnect").onclick = () => api("/api/reconnect");
 
 // ---------------------------------------------------------------- main loop
 function frame() { drawNavball(); drawTape(); requestAnimationFrame(frame); }
-loadSettings().then(() => { connectWs(); frame(); });
+loadSettings().then(() => { loadLlm(); connectWs(); frame(); });

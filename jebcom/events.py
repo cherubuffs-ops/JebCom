@@ -358,11 +358,13 @@ class MissionMonitor:
         self._lock = threading.Lock()
         self.entries: list = []
         self.epoch = 0
+        self.rev = 0            # bumps whenever an entry is added or changed (a radio line arrives)
         self._next_id = 1
 
     def _clear_log(self) -> None:
         self.entries = []
         self.epoch += 1
+        self.rev += 1
 
     def process(self, tel: Optional[Telemetry]) -> list:
         with self._lock:
@@ -375,9 +377,25 @@ class MissionMonitor:
                 d = ev.to_dict()
                 d["id"] = self._next_id
                 self._next_id += 1
+                self.rev += 1
+                d["rev"] = self.rev
+                d["callout"] = None     # the radio line (Phase 3) is attached later
                 self.entries.append(d)
-                added.append(d)
+                added.append(dict(d))
             return added
+
+    def update_callout(self, entry_id: int, epoch: int, callout: dict) -> Optional[dict]:
+        """Attach the radio-line result to an entry. Ignored if a new launch already cleared it."""
+        with self._lock:
+            if epoch != self.epoch:
+                return None
+            for e in self.entries:
+                if e["id"] == entry_id:
+                    self.rev += 1
+                    e["rev"] = self.rev
+                    e["callout"] = callout
+                    return dict(e)
+        return None
 
     def reset(self) -> None:
         """Mock restart, scenario change, mode change: forget the flight and empty the log."""
@@ -385,9 +403,10 @@ class MissionMonitor:
             self.detector.reset()
             self._clear_log()
 
-    def read(self, seen_epoch: Optional[int], last_id: int) -> tuple:
-        """(epoch, entries the caller has not seen yet). A new epoch means: start over."""
+    def read(self, seen_epoch: Optional[int], last_rev: int) -> tuple:
+        """(epoch, rev, entries that are new or changed since `last_rev`).
+        A different epoch means a new flight: everything is returned and the caller starts over."""
         with self._lock:
             if seen_epoch != self.epoch:
-                last_id = 0
-            return self.epoch, [e for e in self.entries if e["id"] > last_id]
+                last_rev = 0
+            return self.epoch, self.rev, [dict(e) for e in self.entries if e["rev"] > last_rev]

@@ -479,10 +479,34 @@ def test_mission_log_assigns_ids_and_never_duplicates_on_reconnect():
     samples = load_fixture("launch")
     for t in (0.0, 5.0, 6.5, 7.0):
         mon.process(interpolate(samples, t))
-    epoch, entries = mon.read(None, 0)
+    epoch, rev, entries = mon.read(None, 0)
     assert [e["type"] for e in entries] == ["liftoff"] and entries[0]["id"] == 1
-    epoch2, entries2 = mon.read(epoch, entries[-1]["id"])
+    assert entries[0]["callout"] is None
+    epoch2, rev2, entries2 = mon.read(epoch, rev)
     assert epoch2 == epoch and entries2 == []
+
+
+def test_attaching_a_radio_line_sends_the_entry_again_but_only_once():
+    mon = MissionMonitor()
+    samples = load_fixture("launch")
+    for t in (0.0, 6.5):
+        mon.process(interpolate(samples, t))
+    epoch, rev, entries = mon.read(None, 0)
+    assert mon.update_callout(entries[0]["id"], epoch, {"status": "ok", "text": "Liftoff, flight."})
+    epoch, rev2, changed = mon.read(epoch, rev)
+    assert [e["id"] for e in changed] == [entries[0]["id"]] and changed[0]["callout"]["text"] == "Liftoff, flight."
+    assert mon.read(epoch, rev2)[2] == []
+
+
+def test_a_late_radio_line_for_a_cleared_flight_is_ignored():
+    mon = MissionMonitor()
+    samples = load_fixture("launch")
+    for t in (0.0, 6.5):
+        mon.process(interpolate(samples, t))
+    epoch, _, entries = mon.read(None, 0)
+    mon.reset()
+    assert mon.update_callout(entries[0]["id"], epoch, {"status": "ok", "text": "x"}) is None
+    assert mon.read(None, 0)[2] == []
 
 
 def test_mission_log_clears_on_reset_and_on_a_new_launch():
@@ -490,14 +514,14 @@ def test_mission_log_clears_on_reset_and_on_a_new_launch():
     samples = load_fixture("launch")
     for t in (0.0, 6.5):
         mon.process(interpolate(samples, t))
-    epoch, entries = mon.read(None, 0)
+    epoch, rev, entries = mon.read(None, 0)
     assert len(entries) == 1
     mon.reset()                                            # mock restart / scenario change / mode change
-    epoch2, entries2 = mon.read(epoch, 1)
+    epoch2, rev2, entries2 = mon.read(epoch, rev)
     assert epoch2 != epoch and entries2 == []
     for t in (0.0, 6.5, 0.0, 6.5):                         # fly, restart the fixture, fly again
         mon.process(interpolate(samples, t))
-    epoch3, entries3 = mon.read(epoch2, 0)
+    epoch3, rev3, entries3 = mon.read(epoch2, rev2)
     assert epoch3 != epoch2 and [e["type"] for e in entries3] == ["liftoff"]
 
 

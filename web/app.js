@@ -315,6 +315,8 @@ function renderLlm() {
   $("llmModel").value = llm.model;
   $("llmBase").value = llm.base_url || "";
   $("llmCap").value = llm.spend_cap_usd;
+  $("llmWait").value = llm.timeout_s;
+  $("llmThink").value = llm.reasoning_effort || "";
   $("llmKey").value = "";
   $("persona").innerHTML = llm.personas.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
   $("persona").value = llm.persona;
@@ -328,6 +330,7 @@ function syncProviderRows() {
   const p = llm.providers.find((x) => x.id === id) || {};
   $("llmBaseRow").style.display = id === "custom" ? "" : "none";
   $("llmKeyRow").style.display = p.local ? "none" : "";
+  $("llmThinkRow").style.display = id === "xai" ? "" : "none";
   const opts = new Set([...(p.models || []), ...llmFetchedModels]);
   $("llmModels").innerHTML = [...opts].map((m) => `<option value="${m}">`).join("");
   $("llmModel").placeholder = p.local ? "the model loaded in the app" : "model name";
@@ -350,7 +353,9 @@ $("llmProvider").onchange = () => {
 };
 $("llmModel").addEventListener("input", renderPrices);
 $("btnLlmSave").onclick = async () => {
-  const body = { provider: $("llmProvider").value, model: $("llmModel").value, spend_cap_usd: Number($("llmCap").value) };
+  const body = { provider: $("llmProvider").value, model: $("llmModel").value, spend_cap_usd: Number($("llmCap").value),
+                 timeout_s: Number($("llmWait").value) || 6 };
+  if ($("llmProvider").value === "xai") body.reasoning_effort = $("llmThink").value;
   if ($("llmProvider").value === "custom") body.base_url = $("llmBase").value;
   if ($("llmKey").value.trim()) body.api_key = $("llmKey").value;
   const data = await apiLlm("/api/llm", body);

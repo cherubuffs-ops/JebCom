@@ -14,8 +14,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, CalloutRunner, CalloutService, Transcript,
-                       friendly_error)
+from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, REASONING_EFFORTS, CalloutRunner, CalloutService,
+                       Transcript, friendly_error)
 from .events import EventConfig, MissionMonitor
 from .prices import DISCLAIMER, PRICE_SOURCES, PRICES_CHECKED_ON, SpendLedger
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
@@ -224,6 +224,8 @@ def llm_view() -> dict:
         "model": s.model,
         "base_url": config["llm"].get("base_url", ""),
         "spend_cap_usd": s.cap_usd,
+        "timeout_s": s.timeout_s,
+        "reasoning_effort": str(config["llm"].get("reasoning_effort") or ""),
         "persona": current_persona(),
         "personas": [{"id": k, "label": v["label"]} for k, v in PERSONAS.items()],
         "price_table": {k: list(v) for k, v in s.price_table.items()},
@@ -242,8 +244,8 @@ def get_llm():
 
 @app.post("/api/llm")
 def post_llm(body: dict):
-    """Accepts any of: provider, model, base_url, api_key, clear_api_key, spend_cap_usd, persona,
-    price_overrides ({model: [input, output]}). The API key is never sent back out."""
+    """Accepts any of: provider, model, base_url, api_key, clear_api_key, spend_cap_usd, timeout_s,
+    reasoning_effort, persona, price_overrides ({model: [input, output]}). The API key is never sent back out."""
     llm = config["llm"]
     try:
         provider = str(body.get("provider", llm["provider"]))
@@ -263,6 +265,16 @@ def post_llm(body: dict):
             if not 0 <= cap <= 10000:
                 raise ValueError("The spend cap must be between 0 and 10000 dollars.")
             llm["spend_cap_usd"] = cap
+        if "timeout_s" in body:
+            wait = float(body["timeout_s"])
+            if not 2 <= wait <= 60:
+                raise ValueError("The wait time must be between 2 and 60 seconds.")
+            llm["timeout_s"] = wait
+        if "reasoning_effort" in body:
+            effort = str(body["reasoning_effort"] or "")
+            if effort not in ("",) + REASONING_EFFORTS:
+                raise ValueError("Unknown thinking setting.")
+            llm["reasoning_effort"] = effort
         if body.get("clear_api_key"):
             llm["api_keys"].pop(provider, None)
         elif str(body.get("api_key", "")).strip():

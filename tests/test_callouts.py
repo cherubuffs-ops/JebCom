@@ -211,6 +211,49 @@ def test_missing_usage_is_billed_at_the_worst_case():
     assert r.status == "ok" and r.completion_tokens == 120 and ledger.spent > 0
 
 
+def test_wait_time_is_used_and_limited_to_a_sane_range():
+    assert resolve_settings({"llm": {"timeout_s": 20}}).timeout_s == 20
+    assert resolve_settings({"llm": {"timeout_s": 0.1}}).timeout_s == 2
+    assert resolve_settings({"llm": {"timeout_s": 9999}}).timeout_s == 60
+    assert resolve_settings({"llm": {"timeout_s": "junk"}}).timeout_s == 6
+    assert resolve_settings({}).timeout_s == 6
+
+
+def test_reasoning_effort_is_only_sent_to_xai_and_only_when_chosen():
+    xai = {"provider": "xai", "model": "grok-4.3", "api_keys": {"xai": KEY}, "reasoning_effort": "none"}
+    service, client, _, _ = make_service(["Max-Q at 24.5 kPa."], **xai)
+    service.call(EVENT, "calm_flight_director")
+    assert client.calls[0]["extra_body"] == {"reasoning_effort": "none"}
+
+    service, client, _, _ = make_service(["Max-Q at 24.5 kPa."], **dict(xai, reasoning_effort=""))
+    service.call(EVENT, "calm_flight_director")
+    assert "extra_body" not in client.calls[0]                 # model default: nothing is sent
+
+    service, client, _, _ = make_service(["Max-Q at 24.5 kPa."], **dict(xai, provider="deepseek",
+                                         model="deepseek-flash", api_keys={"deepseek": KEY}))
+    service.call(EVENT, "calm_flight_director")
+    assert "extra_body" not in client.calls[0]                 # a setting left over from xAI never leaks out
+    assert resolve_settings({"llm": {"provider": "xai", "reasoning_effort": "extreme"}}).reasoning_effort == ""
+
+
+def test_thinking_tokens_reported_outside_completion_tokens_are_still_billed():
+    # xAI can report thinking tokens separately; total_tokens - prompt_tokens covers them.
+    service, client, ledger, _ = make_service([])
+    resp_usage = SimpleNamespace(prompt_tokens=300, completion_tokens=20, total_tokens=520)
+    client.replies = [("Max-Q at 24.5 kPa.", 300, 20)]
+    orig = client._create
+
+    def with_total(**kw):
+        r = orig(**kw)
+        r.usage = resp_usage
+        return r
+
+    client.chat.completions.create = with_total
+    r = service.call(EVENT, "calm_flight_director")
+    assert r.completion_tokens == 220                          # 520 - 300, not 20
+    assert r.cost_usd == pytest.approx(300 * 0.30e-6 + 220 * 1.20e-6)
+
+
 def test_openai_provider_uses_max_completion_tokens_and_retries_the_other_name_on_a_400():
     service, client, _, _ = make_service(["Max-Q at 24.5 kPa."], provider="openai", model="gpt-6-luna",
                                          api_keys={"openai": KEY})

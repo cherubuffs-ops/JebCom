@@ -53,6 +53,7 @@ PROVIDERS: dict = {
                "model": "", "models": [], "token_param": "max_tokens"},
 }
 DEFAULT_PROVIDER = "deepseek"
+REASONING_EFFORTS = ("none", "low", "medium")      # what the dashboard offers (xAI Grok only)
 
 # ---------------------------------------------------------------- personas and prompt
 
@@ -215,6 +216,7 @@ class LlmSettings:
     timeout_s: float
     token_param: str
     price_table: dict = field(default_factory=dict)
+    reasoning_effort: str = ""      # xAI Grok only; "" means: do not send it, use the model's default
 
     @property
     def host(self) -> str:
@@ -236,9 +238,18 @@ def resolve_settings(config: dict) -> LlmSettings:
         cap = max(0.0, float(llm.get("spend_cap_usd", 1.0)))
     except (TypeError, ValueError):
         cap = 1.0
+    try:
+        timeout = min(60.0, max(2.0, float(llm.get("timeout_s", 6.0) or 6.0)))
+    except (TypeError, ValueError):
+        timeout = 6.0
+    # xAI documents `reasoning_effort` (none / low / medium on grok-4.3; "none" turns thinking off and
+    # is rejected by newer Grok models). Other providers never get it.
+    effort = str(llm.get("reasoning_effort") or "")
+    effort = effort if provider == "xai" and effort in REASONING_EFFORTS else ""
     return LlmSettings(provider=provider, label=p["label"], base_url=base_url, model=model, api_key=key,
-                       local=local, cap_usd=cap, timeout_s=float(llm.get("timeout_s", 6.0) or 6.0),
-                       token_param=p["token_param"], price_table=merge_prices(llm.get("price_table")))
+                       local=local, cap_usd=cap, timeout_s=timeout,
+                       token_param=p["token_param"], price_table=merge_prices(llm.get("price_table")),
+                       reasoning_effort=effort)
 
 
 def redact(text: str, key: str) -> str:
@@ -256,7 +267,8 @@ def friendly_error(exc: Exception, s: LlmSettings) -> str:
     if name == "RateLimitError":
         return f"{s.label} says too many requests or the account is out of credit."
     if name == "APITimeoutError":
-        return f"{s.label} took longer than {s.timeout_s:g} seconds to answer."
+        return (f"{s.label} took longer than {s.timeout_s:g} seconds to answer. Raise \"Wait up to\" under "
+                "Voice & AI, or pick a faster model.")
     if name == "APIConnectionError":
         if s.local:
             return f"Could not reach the local model server at {s.host}. Is {s.label} running?"
@@ -362,6 +374,12 @@ class CalloutService:
         ct = getattr(usage, "completion_tokens", None)
         if pt is None or ct is None:       # no usage reported: assume the worst so the cap stays safe
             pt, ct = prompt_chars // 4, MAX_TOKENS
+        else:
+            # Some providers (xAI) report thinking tokens outside completion_tokens but still bill them.
+            # total - prompt covers both ways of counting, so the cap can only err on the high side.
+            total = getattr(usage, "total_tokens", None)
+            if isinstance(total, (int, float)) and total - pt > ct:
+                ct = int(total - pt)
         cost = 0.0 if s.local else self.ledger.add(rates, pt, ct)
         self.last_error = ""
         self.local_reachable = True if s.local else self.local_reachable
@@ -380,6 +398,8 @@ class CalloutService:
 
     def _complete(self, client, s: LlmSettings, messages: list):
         kwargs = {"model": s.model, "messages": messages, s.token_param: MAX_TOKENS}
+        if s.reasoning_effort:
+            kwargs["extra_body"] = {"reasoning_effort": s.reasoning_effort}
         try:
             return client.chat.completions.create(**kwargs)
         except Exception as exc:  # noqa: BLE001

@@ -26,7 +26,7 @@ Project name is **JebCom** (package `jebcom`). `PLAN.md` still says "Kerbal CapC
 | One-time setup | Double-click `setup.bat` (installs uv if missing, makes `.venv` on a managed Python 3.12, installs packages, downloads Kokoro models into `voices\`, copies `config.example.yaml` to `config.yaml`). |
 | Run the app | Double-click `run.bat`; browser opens http://127.0.0.1:7865. Keep the black window open; close it to stop. |
 | Mock vs real | The "Mock mode" switch in the dashboard's Telemetry Source panel. Mock replays `fixtures/mock_launch.json` (orbital launch) or `mock_crash.json`, at 1x or 2x, with Restart. Real mode connects to kRPC at 127.0.0.1:50000 and needs KSP in a flight scene (the pad counts). Mock is the default (`mock_mode: true`). The choice is saved to `config.yaml`. |
-| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (109 pass) |
+| Tests | `.\.venv\Scripts\python.exe -m pytest -q` (112 pass) |
 | kRPC connection check | `.\.venv\Scripts\python.exe tools\krpc_ping.py` (prints server version, vessel, altitude for 10 s; prints a checklist if it cannot connect) |
 | Diagnose a wrong live number | `.\.venv\Scripts\python.exe tools\krpc_probe.py` (read-only: raw vs displayed stage, speed in both frames, three altitude candidates, every decouple stage's fuel). Compare with what KSP shows. |
 | Regenerate fixtures | `.\.venv\Scripts\python.exe tools\make_fixtures.py` (also validates every row) |
@@ -65,7 +65,7 @@ tests/test_telemetry.py  7 tests: fixtures valid, launch story, crash ends lande
 tests/test_krpc_adapter.py  11 tests with fake kRPC objects (speed frame, KSP stage number, solid+liquid fuel per stage, pod altitude and its fallback, stream cleanup, angular speed and its failure).
 tests/test_events.py     53 tests: both fixtures fed at 10 Hz (each event once, in order, at the right times; crash ends in a crash), hand-built snapshots for every event type, None handling, rate limits, new-launch reset, config overrides, MissionMonitor log and radio-line updates.
 tests/test_prices.py     7 tests: table rates, longest-match, unknown model is None, user rows, ledger cap and persistence.
-tests/test_callouts.py   31 tests with a fake OpenAI client: number validation, prompt/personas, settings and per-provider keys, spend cap, unpriced/no-key/offline fallbacks, error messages never contain the key, queue overflow, transcript.
+tests/test_callouts.py   34 tests with a fake OpenAI client: number validation, prompt/personas, settings and per-provider keys, spend cap, unpriced/no-key/offline fallbacks, error messages never contain the key, queue overflow, transcript.
 voices/  data/           Gitignored. Kokoro models; logs and (later) mission files.
 ```
 
@@ -177,6 +177,8 @@ Max Q: "Max Kyoo"
 35. **Providers** (`callouts.PROVIDERS`): deepseek (default, `deepseek-flash`), gemini, openai, xai, anthropic, lmstudio, ollama, custom. Base URLs are the providers' OpenAI-compatible endpoints from memory of their docs: DeepSeek `https://api.deepseek.com`, Gemini `https://generativelanguage.googleapis.com/v1beta/openai/`, OpenAI `https://api.openai.com/v1`, xAI `https://api.x.ai/v1`, Anthropic `https://api.anthropic.com/v1/`, LM Studio `http://127.0.0.1:1234/v1`, Ollama `http://127.0.0.1:11434/v1`. **Not yet verified with a real key** (see Known issues). "Find models" calls `GET /models`.
 36. **Status and banners.** `service.status()` rides along on every websocket message as `llm`. UI banners (top of page): "Voice of mission control is offline - events are still being logged" (no key, or local server not answering; local server is probed every 4 s), spend cap reached, unpriced model, last error. A persistent VRAM warning shows when a local provider is selected and kRPC is connected (the plan's "or a KSP process is visible" check was not built; connected kRPC only).
 37. **Mission transcript.** Every event and every radio line is appended as JSON lines to `data/missions/<timestamp>_flight.jsonl`, one file per flight (a new launch starts a new file). The in-memory log is `MissionMonitor.entries`. Log entries now carry `rev` and `callout`; `/ws` sends entries that are new or changed since the client's last `rev`, and the browser updates rows by id.
+
+38. **Wait time and Grok thinking (added after Noah's first real run).** His live test with xAI `grok-4.3` timed out at 6 s on every call (nothing recorded as spent; xAI may still have billed those requests). `api.x.ai` itself answered in about 0.1 s, so it was the model's thinking time, not the network or key. Added: a "Wait up to (seconds)" box (`llm.timeout_s`, clamped 2 to 60, default 6) and an xAI-only "Thinking" selector (`llm.reasoning_effort`: model default / none / low / medium). Per xAI's docs (docs.grok.com reasoning page, "Last updated November 30, 2026"): `reasoning_effort` is accepted by grok-4.3, 4.5, 4.6, 4.7; grok-4.3 defaults to `low` and is the only one that accepts `none` (others return 400); newer models cannot turn thinking off. It is sent through `extra_body` and only when provider is `xai` and a value is chosen. Also: the same docs say thinking tokens may be reported outside `completion_tokens`, so billing now uses `max(completion_tokens, total_tokens - prompt_tokens)`, which can only make the cap more cautious. The timeout message now points to the wait box.
 
 ## Phase 4: what to do next
 

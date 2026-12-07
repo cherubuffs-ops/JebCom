@@ -53,3 +53,13 @@ events:
   crash_speed_ms: 12.0         # touchdown faster than this counts as a crash
   crash_g: 10.0
   vessel_lost_feeds: 20        # about 2 seconds with no vessel
+  milestones_m: [10000, 25000, 50000, 100000, 250000, 500000]   # altitude milestones going up (meters)
+  high_g: 4.0                  # a g-load this high is announced, and re-armed below high_g_rearm
+  high_g_rearm: 2.5
+  high_g_gap_s: 10.0
+  low_power_pct: 20.0          # electric charge below this percent is announced, re-armed above the next line
+  low_power_rearm_pct: 40.0
+  chatter: true                # unprompted remarks in quiet moments (needs a working AI; also a dashboard switch)
+  chatter_min_s: 45.0          # a remark comes after a quiet stretch somewhere between these two
+  chatter_max_s: 110.0
+  chatter_pad_max: 2           # at most this many remarks while still on the pad

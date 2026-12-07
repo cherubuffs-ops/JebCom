@@ -374,11 +374,13 @@ class KrpcAdapter:
     """
 
     RATE_HZ = 10
+    CONTEXT_EVERY_S = 2.0       # the mission briefing (crew, size, target...) is read this often, not at 10 Hz
 
     def __init__(self, address: str, port: int, on_status):
         self.address = address
         self.port = port
         self._on_status = on_status
+        self._latest_ctx: Optional[dict] = None
         self._latest: Optional[Telemetry] = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -400,6 +402,22 @@ class KrpcAdapter:
     def _set(self, tel: Optional[Telemetry]):
         with self._lock:
             self._latest = tel
+            if tel is None:
+                self._latest_ctx = None
+
+    def latest_context(self) -> Optional[dict]:
+        with self._lock:
+            return self._latest_ctx
+
+    def _read_context(self, conn, vessel, body) -> None:
+        from .context import read_context      # read-only; every field is read on its own, so it never raises
+        try:
+            ctx = read_context(conn, vessel, body).to_dict()
+        except Exception:  # noqa: BLE001 - the briefing is a bonus; never let it disturb telemetry
+            log.warning("Mission briefing read failed:\n%s", traceback.format_exc())
+            return
+        with self._lock:
+            self._latest_ctx = ctx
 
     # -- main loop
     def _run(self):
@@ -439,6 +457,7 @@ class KrpcAdapter:
         fuel: Optional[FuelStreams] = None
         body_name, atm_depth = "Kerbin", 70000.0
         last_check = 0.0
+        last_ctx = 0.0
         interval = 1.0 / self.RATE_HZ
 
         def drop_fuel():
@@ -487,6 +506,9 @@ class KrpcAdapter:
                     drop_fuel()
                     fuel = build_fuel_streams(conn, vessel, body, raw_stage, self.RATE_HZ)
                 self._set(read_telemetry(core, fuel, body_name, atm_depth))
+                if loop_start - last_ctx > self.CONTEXT_EVERY_S:
+                    last_ctx = loop_start
+                    self._read_context(conn, vessel, body)
             except Exception:
                 # Vessel probably destroyed or scene changed. Drop it and look again
                 # (the check above re-raises if the connection itself is gone).
@@ -586,4 +608,13 @@ class TelemetrySource:
             return self._mock.snapshot()
         if self._krpc is not None:
             return self._krpc.latest()
+        return None
+
+    def context(self) -> Optional[dict]:
+        """The mission briefing (crew, size, target, body...) that goes with the latest snapshot."""
+        if self._mock is not None:
+            from .context import mock_context
+            return mock_context(self._mock.snapshot().t, self.scenario)
+        if self._krpc is not None:
+            return self._krpc.latest_context()
         return None

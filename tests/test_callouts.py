@@ -295,7 +295,9 @@ def test_persona_changes_the_prompt_but_not_the_numbers():
     service.call(EVENT, "calm_flight_director")
     service.call(EVENT, "panicking_intern")
     a, b = client.calls
-    assert a["messages"][0] != b["messages"][0] and a["messages"][1] == b["messages"][1]
+    numbers = lambda call: [ln for ln in call["messages"][1]["content"].splitlines() if ln.startswith("Numbers:")]  # noqa: E731
+    assert a["messages"][0] != b["messages"][0]              # a different persona prompt...
+    assert numbers(a) == numbers(b) and numbers(a)           # ...but exactly the same numbers
 
 
 def test_status_never_contains_the_key():

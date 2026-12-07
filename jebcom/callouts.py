@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import re
 import threading
 import urllib.request
@@ -26,6 +27,7 @@ from .prices import SpendLedger, merge_prices, rates_for
 
 log = logging.getLogger("jebcom.callouts")
 
+RECENT_LINES = 6          # how many of its own recent lines the AI is shown (to avoid repeating itself)
 MAX_TOKENS = 120          # hard ceiling on the reply; also what the spend cap reserves
 MAX_WORDS = 45            # a reply longer than this is not a radio call
 QUEUE_LIMIT = 4           # pending callouts; extra old ones are dropped, never stacked
@@ -77,20 +79,78 @@ SYSTEM_PROMPT = (
     "You are the voice of mission control on the radio during a Kerbal Space Program flight. "
     "Reply with one or two sentences, 8 to 20 words preferred. American English. Plain text only: "
     "no markdown, no emoji, no quotation marks, no stage directions. "
-    "You are given an event, a factual caption, and a JSON object of numbers. "
-    "Use only numbers that appear in the caption or the JSON, written the same way, with their units. "
-    "Never invent a number. Never invent a mission fact, crew member, or cause. "
+    "You are given an event, a factual caption, a JSON object of numbers, and often a mission briefing "
+    "of real facts. Use only numbers that appear in the caption, the JSON or the briefing, written the "
+    "same way, with their units. Use only the names, places and facts that appear in them. "
+    "Never invent a number, a crew member, a cause, or any other mission fact. "
+    "You may use the briefing but you do not have to, and you never recite it. "
+    "Vary your wording from call to call and never reuse a recent line. "
     "If unsure, just restate the caption in a radio voice. "
 )
 
+# A 'chatter' event is not news: it is a casual remark between events.
+CHATTER_NOTE = ("(a casual remark in a quiet moment, not an alert and not news: sound like a controller "
+                "making conversation, and do not announce it as an event)")
 
-def build_messages(persona: str, event: dict) -> list:
+_BASE_NUDGES = [
+    "Keep it brief and procedural.",
+    "Add one dry, understated joke.",
+    "Sound warm and encouraging.",
+    "Be crisp, like a veteran controller who has seen it all.",
+    "Stay calm and matter-of-fact.",
+]
+_TOPIC_NUDGES = {
+    "crew": "Make a light-hearted remark about one crew member, using only facts from the briefing.",
+    "history": "Refer to a crew member's earlier flights, using only the briefing's crew history.",
+    "vehicle": "Make a passing remark about the size or weight of the vehicle, using only the briefing's numbers.",
+    "target": "Remark on the current target.",
+    "world": "Remark on the world the ship is at, using only the briefing.",
+}
+
+
+def pick_nudge(rng, event: dict, ctx: Optional[dict]) -> str:
+    """A random style angle and length for this one call, so consecutive lines do not sound alike."""
+    ctx = ctx or {}
+    crew = ctx.get("crew") or []
+    opts = list(_BASE_NUDGES)
+    if crew:
+        opts += ["Address one crew member by first name, using only names from the briefing.",
+                 "Make a light-hearted remark about one crew member, using only facts from the briefing."]
+    if any(c.get("log") for c in crew):
+        opts.append(_TOPIC_NUDGES["history"])
+    if ctx.get("mass_t") is not None or ctx.get("length_m") is not None:
+        opts.append(_TOPIC_NUDGES["vehicle"])
+    if ctx.get("target_name"):
+        opts.append("If it fits, mention the current target.")
+    length = rng.choice(["Use one short sentence.", "Use two sentences."])
+    if event.get("type") == "chatter":
+        angle = (event.get("numbers") or {}).get("angle", "")
+        lead = _TOPIC_NUDGES.get(angle, "Make a natural, casual remark about the topic.")
+        return f"{lead} {length}"
+    return f"{rng.choice(opts)} {length}"
+
+
+def build_messages(persona: str, event: dict, ctx: Optional[dict] = None, recent: tuple = (),
+                   history: tuple = (), nudge: str = "") -> list:
+    from .context import briefing_lines
     style = PERSONAS.get(persona, PERSONAS[DEFAULT_PERSONA])["style"]
-    user = (f"Event: {event['type']}\n"
-            f"Caption: {event['caption']}\n"
-            f"Numbers: {json.dumps(event.get('numbers') or {}, sort_keys=True)}")
+    numbers = dict(event.get("numbers") or {})
+    chatter = event.get("type") == "chatter"
+    parts = [f"Event: {event['type']}" + (f" {CHATTER_NOTE}" if chatter else ""),
+             f"Caption: {event['caption']}"]
+    if chatter:
+        parts.append(f"Topic: {numbers.get('angle', '')}")
+    parts.append(f"Numbers: {json.dumps(numbers, sort_keys=True)}")
+    lines = briefing_lines(ctx, tuple(history))
+    if lines:
+        parts.append("Mission briefing (real facts):\n" + "\n".join("- " + ln for ln in lines))
+    if recent:
+        parts.append("Recent radio lines (do not repeat or closely paraphrase these):\n"
+                     + "\n".join("- " + r for r in recent))
+    if nudge:
+        parts.append("Style for this line: " + nudge)
     return [{"role": "system", "content": SYSTEM_PROMPT + style},
-            {"role": "user", "content": user}]
+            {"role": "user", "content": "\n".join(parts)}]
 
 
 # ---------------------------------------------------------------- number validation
@@ -103,31 +163,82 @@ _TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "sev
 _BIG = {"hundred": 100, "thousand": 1000, "million": 1000000}
 _DIGITS = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
+# What a number measures, taken from the unit written right after it. A number is only matched against
+# data of the same kind, so "31 kPa" has to be a pressure from the data, not the ship's 31 m length.
+# (A number with no unit after it can match anything, as before.)
+_UNIT_KIND: dict = {}
+for _kind, _words_ in {
+        "pressure": "kpa kilopascal kilopascals pascal pascals",
+        "distance": "km kilometer kilometers kilometre kilometres m meter meters metre metres",
+        "mass": "t ton tons tonne tonnes kg kilogram kilograms",
+        "percent": "percent"}.items():
+    for _w in _words_.split():
+        _UNIT_KIND[_w] = _kind
+_AFTER_NUMBER = re.compile(r"\s*(%|[A-Za-z]+(?:/[A-Za-z]+)?)(?:\s+per\s+([A-Za-z]+))?")
+
+
+def unit_kind(after: str) -> Optional[str]:
+    """The kind of quantity ("pressure", "distance", "speed", "mass", "percent") whose unit starts `after`."""
+    m = _AFTER_NUMBER.match(after)
+    if not m:
+        return None
+    w = m.group(1).lower()
+    if w == "%":
+        return "percent"
+    if "/" in w:                                                  # m/s, km/s
+        top, bottom = w.split("/", 1)
+        return "speed" if _UNIT_KIND.get(top) == "distance" and bottom in ("s", "sec", "h", "hr") else None
+    if m.group(2) and _UNIT_KIND.get(w) == "distance" and m.group(2).lower() in ("second", "seconds", "hour", "hours"):
+        return "speed"                                            # "meters per second"
+    return _UNIT_KIND.get(w)
+
+
+def _key_kind(key: str) -> Optional[str]:
+    """The kind of quantity a payload key holds, from its suffix (q_kpa, altitude_km, speed_ms...)."""
+    if key.endswith("_kpa"):
+        return "pressure"
+    if key.endswith(("_km", "_m")):
+        return "distance"
+    if key.endswith("_ms"):
+        return "speed"
+    if key.endswith("_t"):
+        return "mass"
+    if key.endswith("_pct"):
+        return "percent"
+    return None
+
 
 def _digit_numbers(text: str) -> list:
-    """[(value, decimals_written)] for every digit number in the text."""
+    """[(value, decimals_written, kind)] for every digit number in the text."""
     out = []
     for m in _DIGITS.finditer(text):
         raw = m.group(0).rstrip(",").replace(",", "")
         if not raw:
             continue
         decimals = len(raw.split(".")[1]) if "." in raw else 0
-        out.append((float(raw), decimals))
+        out.append((float(raw), decimals, unit_kind(text[m.end():])))
     return out
 
 
+def _text_numbers(text: str) -> list:
+    """The numbers written in a caption or briefing line, as allowed facts: [(value, scalable, kind)]."""
+    return [(v, False, k) for v, _, k in _digit_numbers(text)]
+
+
 def _word_numbers(text: str) -> list:
-    """Values of spelled-out numbers ("twenty four", "ten"). A lone "one" is ignored: it is
+    """[(value, kind)] of spelled-out numbers ("twenty four", "ten"). A lone "one" is ignored: it is
     usually an ordinary word ("one moment", "no one")."""
-    runs, run = [], []
-    for tok in re.findall(r"[a-z]+", text.lower()) + [None]:
+    runs, run, end = [], [], 0
+    for m in list(re.finditer(r"[a-z]+", text.lower())) + [None]:
+        tok = m.group(0) if m is not None else None
         if tok is not None and (tok in _UNITS or tok in _TENS or tok in _BIG):
             run.append(tok)
+            end = m.end()
         elif run:
-            runs.append(run)
+            runs.append((run, end))
             run = []
     values = []
-    for r in runs:
+    for r, run_end in runs:
         if r == ["one"]:
             continue
         total = current = 0
@@ -141,19 +252,20 @@ def _word_numbers(text: str) -> list:
             else:
                 total += max(current, 1) * _BIG[w]
                 current = 0
-        values.append(float(total + current))
+        values.append((float(total + current), unit_kind(text[run_end:])))
     return values
 
 
 def _flatten(value, key: str = "") -> list:
-    """[(number, scalable)] from a payload value. `scalable` means a km <-> m style rewrite is fine."""
-    scalable = key.endswith(("_km", "_m", "_ms"))
+    """[(number, scalable, kind)] from a payload value. `scalable` means a km <-> m style rewrite is fine;
+    `kind` is what it measures when the key says so (None: could be anything)."""
+    scalable = key.endswith(("_km", "_m", "_ms", "_t"))
     if isinstance(value, bool) or value is None:
         return []
     if isinstance(value, (int, float)):
-        return [(float(value), scalable)]
+        return [(float(value), scalable, _key_kind(key))]
     if isinstance(value, str):
-        return [(v, False) for v, _ in _digit_numbers(value)]
+        return [(v, False, k) for v, _, k in _digit_numbers(value)]
     if isinstance(value, dict):
         return [x for k, v in value.items() for x in _flatten(v, str(k))]
     if isinstance(value, (list, tuple)):
@@ -161,11 +273,17 @@ def _flatten(value, key: str = "") -> list:
     return []
 
 
-def _allowed(x: float, decimals: int, allowed: list) -> bool:
+def _norm_fact(f) -> tuple:
+    return tuple(f) if len(f) == 3 else (f[0], f[1], None)
+
+
+def _allowed(x: float, decimals: int, allowed: list, kind: Optional[str] = None) -> bool:
     if x == 0:
         return True
     tol = 0.5 * 10 ** (-decimals) + 1e-9      # "25" is fine for 24.5; "24.5" must match exactly
-    for v, scalable in allowed:
+    for v, scalable, k in allowed:
+        if kind and k and kind != k:
+            continue                          # a pressure is never excused by a length
         for s in ((v, v * 1000, v / 1000) if scalable else (v,)):
             if abs(x - s) <= tol:
                 return True
@@ -181,24 +299,58 @@ def clean_line(text: str) -> str:
     return text
 
 
-def validate_line(text: str, caption: str, numbers: dict) -> tuple:
-    """(ok, cleaned_text, reason). A line is discarded if it has a number that is not in the data."""
+# Capitalised words that are fine mid-sentence without being in the data (radio talk, the home world).
+_NAME_OK = {"houston", "flight", "control", "mission", "kerbal", "kerbals", "roger", "copy", "godspeed",
+            "ksp", "jebcom", "capcom", "max-q", "meco", "seco", "mach", "kerbin", "kerbol", "fido"}
+
+
+def _words(text: str) -> set:
+    return {w.lower().rstrip("'-") for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", text or "")}
+
+
+def unknown_names(line: str, known_text: str) -> list:
+    """Capitalised words in the middle of a sentence (names, places) that are not in the data. A short form
+    of a known name is fine ("Jeb" for Jebediah). The first word of a sentence is skipped: it is always
+    capitalised."""
+    known = _words(known_text) | _NAME_OK
+    bad = []
+    for sentence in re.split(r"(?<=[.!?])\s+", line):
+        for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", sentence)[1:]:
+            if not w[0].isupper():
+                continue
+            base = re.sub(r"['\u2019]s$", "", w).lower().rstrip("'-")
+            if len(base) < 3 or base in known:
+                continue
+            if any(k.startswith(base) and len(k) > len(base) for k in known):
+                continue
+            bad.append(w)
+    return bad
+
+
+def validate_line(text: str, caption: str, numbers: dict, facts: Optional[list] = None,
+                  known_text: str = "") -> tuple:
+    """(ok, cleaned_text, reason). A line is discarded if it has a number that is not in the data, or a
+    name or place that is not in the data. `facts` is [(number, scalable)] from the briefing;
+    `known_text` is the text names may come from (briefing, recent events)."""
     line = clean_line(text)
     if not line:
         return False, "", "the model sent an empty reply"
     if len(line.split()) > MAX_WORDS:
         return False, line, "the reply was too long for a radio call"
-    allowed = _flatten(numbers or {}) + [(v, False) for v, _ in _digit_numbers(caption or "")]
+    allowed = _flatten(numbers or {}) + _text_numbers(caption or "") + [_norm_fact(f) for f in (facts or [])]
     bad = []
-    for v, d in _digit_numbers(line):
-        if not _allowed(v, d, allowed):
+    for v, d, k in _digit_numbers(line):
+        if not _allowed(v, d, allowed, k):
             bad.append(v)
-    for v in _word_numbers(line):
-        if not _allowed(v, 0, allowed):
+    for v, k in _word_numbers(line):
+        if not _allowed(v, 0, allowed, k):
             bad.append(v)
     if bad:
         shown = ", ".join(f"{b:g}" for b in bad[:3])
         return False, line, f"it contained a number that is not in the data ({shown})"
+    names = unknown_names(line, " ".join([caption or "", known_text or "", json.dumps(numbers or {})]))
+    if names:
+        return False, line, f"it mentioned a name that is not in the data ({', '.join(names[:3])})"
     return True, line, ""
 
 
@@ -306,10 +458,13 @@ class CalloutService:
     """Turns an event into a radio line (or says why not). `get_config` returns the live config dict."""
 
     def __init__(self, get_config: Callable[[], dict], ledger: SpendLedger,
-                 client_factory: Callable = default_client_factory):
+                 client_factory: Callable = default_client_factory, rng=None):
         self.get_config = get_config
         self.ledger = ledger
         self.client_factory = client_factory
+        self.rng = rng or random.Random()
+        self.recent: deque = deque(maxlen=RECENT_LINES)   # lines already said, shown to the AI so it varies
+        self._recent_lock = threading.Lock()
         self.last_error = ""            # shown in the banner until the next success or settings change
         self.local_reachable: Optional[bool] = None   # None = not checked yet
 
@@ -347,13 +502,17 @@ class CalloutService:
         return None
 
     # -- the call itself (blocking; run it in a thread)
-    def call(self, event: dict, persona: str) -> CalloutResult:
+    def call(self, event: dict, persona: str, ctx: Optional[dict] = None, history: tuple = ()) -> CalloutResult:
+        from .context import briefing_lines
         s = self.settings()
         pre = self.precheck()
         if pre is not None:
             return pre
         rates = self.rates(s)
-        messages = build_messages(persona, event)
+        with self._recent_lock:
+            recent = tuple(self.recent)
+        nudge = pick_nudge(self.rng, event, ctx)
+        messages = build_messages(persona, event, ctx, recent, tuple(history), nudge)
         prompt_chars = sum(len(m["content"]) for m in messages)
         if not s.local and not self.ledger.allow(s.cap_usd, rates, prompt_chars, MAX_TOKENS):
             return CalloutResult("cap", model=s.model)
@@ -388,11 +547,17 @@ class CalloutService:
             content = resp.choices[0].message.content
         except (AttributeError, IndexError, TypeError):
             content = ""
-        ok, line, reason = validate_line(content or "", event["caption"], event.get("numbers") or {})
+        # Facts from the briefing (and what just happened) are allowed in the reply as well as the event's own.
+        brief = briefing_lines(ctx, tuple(history))
+        facts = _flatten(ctx or {}) + [x for ln in brief for x in _text_numbers(ln)]
+        ok, line, reason = validate_line(content or "", event["caption"], event.get("numbers") or {},
+                                         facts, " ".join(brief))
         if not ok:
             log.info("Discarded a radio line: %s", reason)
             return CalloutResult("discarded", model=s.model, cost_usd=cost, note=reason,
                                  prompt_tokens=pt, completion_tokens=ct)
+        with self._recent_lock:
+            self.recent.append(line)
         return CalloutResult("ok", text=line, model=s.model, cost_usd=cost,
                              prompt_tokens=pt, completion_tokens=ct)
 
@@ -453,12 +618,15 @@ class CalloutService:
         }
 
 
-def spoken_text(caption: str, result: CalloutResult) -> Optional[str]:
+def spoken_text(caption: str, result: CalloutResult, event_type: str = "") -> Optional[str]:
     """What the voice should say for a finished callout: the AI line if it passed validation,
     otherwise the factual caption. Nothing for a callout that was dropped because events piled up
-    (it would be out of date) or one that is still pending."""
+    (it would be out of date) or one that is still pending. A 'chatter' remark is only ever spoken if
+    the AI wrote a good line for it: reading out its dry factual caption would just be noise."""
     if result.status == "ok" and result.text:
         return result.text
+    if event_type == "chatter":
+        return None
     if result.status in ("discarded", "error", "no_key", "offline", "cap", "unpriced"):
         return caption or None
     return None
@@ -509,8 +677,9 @@ class CalloutRunner:
         self._queue: deque = deque()
         self._wake: Optional[asyncio.Event] = None
 
-    def _finish(self, entry_id: int, epoch: int, result: CalloutResult, caption: str = "") -> None:
-        spoken = spoken_text(caption, result)
+    def _finish(self, entry_id: int, epoch: int, result: CalloutResult, caption: str = "",
+                event_type: str = "") -> None:
+        spoken = spoken_text(caption, result, event_type)
         if spoken and self.on_final is not None and epoch == self.monitor.epoch:
             try:
                 self.on_final(spoken)
@@ -523,20 +692,22 @@ class CalloutRunner:
                 "model": result.model, "cost_usd": round(result.cost_usd, 6), "note": result.note,
                 "prompt_tokens": result.prompt_tokens, "completion_tokens": result.completion_tokens})
 
-    def submit(self, entry: dict, epoch: int) -> None:
-        """Called once for each new log entry (from the event loop; must not block)."""
+    def submit(self, entry: dict, epoch: int, ctx: Optional[dict] = None, history: tuple = ()) -> None:
+        """Called once for each new log entry (from the event loop; must not block). `ctx` is the mission
+        briefing at this moment and `history` the captions of what just happened, both for the AI."""
         self.transcript.write(epoch, {k: entry[k] for k in ("id", "type", "ts", "met", "caption", "numbers")}
                               | {"kind": "event"})
         pre = self.service.precheck()
         if pre is not None:
-            self._finish(entry["id"], epoch, pre, entry["caption"])
+            self._finish(entry["id"], epoch, pre, entry["caption"], entry["type"])
             return
         self.monitor.update_callout(entry["id"], epoch, CalloutResult("pending").to_dict())
         while len(self._queue) >= QUEUE_LIMIT:
-            old_id, old_epoch, old_event = self._queue.popleft()
+            old_id, old_epoch, old_event, _, _ = self._queue.popleft()
             self._finish(old_id, old_epoch, CalloutResult("skipped", note="too many events at once"),
-                         old_event["caption"])
-        self._queue.append((entry["id"], epoch, {k: entry[k] for k in ("type", "caption", "numbers")}))
+                         old_event["caption"], old_event["type"])
+        self._queue.append((entry["id"], epoch, {k: entry[k] for k in ("type", "caption", "numbers")},
+                            ctx, tuple(history)))
         if self._wake is not None:
             self._wake.set()
 
@@ -548,12 +719,12 @@ class CalloutRunner:
             await self._wake.wait()
             self._wake.clear()
             while self._queue:
-                entry_id, epoch, event = self._queue.popleft()
+                entry_id, epoch, event, ctx, history = self._queue.popleft()
                 if epoch != self.monitor.epoch:
                     continue                      # a new launch cleared the log while this waited
                 try:
-                    result = await asyncio.to_thread(self.service.call, event, self.get_persona())
+                    result = await asyncio.to_thread(self.service.call, event, self.get_persona(), ctx, history)
                 except Exception as exc:  # noqa: BLE001 - never let the worker die
                     log.error("Callout worker error: %s", type(exc).__name__)
                     result = CalloutResult("error", note="The AI call failed.")
-                self._finish(entry_id, epoch, result, event["caption"])
+                self._finish(entry_id, epoch, result, event["caption"], event["type"])

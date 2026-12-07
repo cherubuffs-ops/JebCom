@@ -79,6 +79,7 @@
       <div id="logBox" class="logbox">
         <div class="log-empty">No events yet. Liftoff, max-Q, staging and the rest appear here as they happen.</div>
       </div>
+      <p id="briefLine" class="hint"></p>
     </section>
 
     <!-- Settings -->
@@ -194,6 +195,11 @@
             <option value="medium">Medium</option>
           </select>
           <span class="hint">Grok thinks before it answers, which can be slow. "Off" is accepted by grok-4.3 only; newer Grok models reject it.</span>
+        </div>
+        <div class="row">
+          <label class="switch"><input type="checkbox" id="chatterToggle"><span class="slider"></span></label>
+          <span>Idle chatter</span>
+          <span class="hint">Unprompted remarks about the crew, the ship, the target and the flight in quiet moments. Needs a working AI.</span>
         </div>
         <div class="row">
           <button id="btnLlmSave" class="btn">Save AI settings</button>

@@ -1,6 +1,6 @@
 # JebCom
 
-An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 4 of 6: telemetry dashboard, mock mode, flight event detection, AI-written radio lines, and a spoken radio voice.)
+An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 4 of 6, plus a mission-briefing upgrade: telemetry dashboard, mock mode, flight event detection, AI-written radio lines that know the crew and ship, and a spoken radio voice.)
 
 ![JebCom dashboard screenshot placeholder](web/screenshot.png)
 
@@ -26,6 +26,13 @@ Under each event in the Mission Log, a cheap AI model can add a short radio-styl
 - **Safety:** the AI is only given the event and a few real numbers, never the raw telemetry. If its line contains a number that was not in the data, the line is thrown away and only the plain caption stays. If anything fails (no key, cap reached, timeout), the caption is still logged.
 - **Prices:** the default price table is a reference copy from about early December 2026. Providers change prices, and the spend cap is only as accurate as those numbers, so check your provider's pricing page and correct any row that has moved (Voice & AI, Prices).
 - Every event and radio line is also saved as a text file under `data/missions/`.
+
+## A mission controller that knows the flight
+JebCom also reads facts about your flight from kRPC (read-only, about every two seconds): who is aboard (name, job, stars, courage, veteran or badass, past flights), the ship's size and weight, the launch site, the world you are at, your current target, electric charge, and the log of what has just happened. The AI is given these as a briefing, so its lines can mention Jeb by name, the size of the stack, a target you set, and so on, without making things up (a line that names someone or something not in the data, or uses a number of the wrong kind, is thrown away).
+- **More moments in the log:** an intro on the pad (ship, weight, crew), target set or changed, entering a new world's sphere of influence, altitude milestones (10, 25, 50, 100 km and up), apoapsis clearing the atmosphere, low electric charge, a hard g-load, crew lost, docking, and escape.
+- **Variety:** the AI is shown its own recent lines and told not to repeat them, and each line gets a different style angle (a dry joke, a remark about a crew member, the ship's size, a crew member's past flights...).
+- **Idle chatter:** when nothing has happened for a minute or so, mission control makes an unprompted remark about the crew, the ship, the target, the world or the flight. It only happens while the AI is working, and it is only spoken if the AI wrote a good line. Turn it off with the **Idle chatter** switch.
+- JebCom only ever *reads* your target. It does not set targets or touch the controls.
 
 ## The voice
 Every event is spoken: the AI's radio line if there is one, otherwise the plain caption. No key is needed.

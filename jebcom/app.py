@@ -120,8 +120,11 @@ async def event_loop() -> None:
     handed to the callout runner, which asks the LLM in the background (this loop never waits)."""
     while True:
         try:
-            for entry in monitor.process(source.snapshot()):
-                runner.submit(entry, monitor.epoch)
+            ctx = source.context()
+            # Idle chatter only when the AI is actually working: it is written by the AI or not at all.
+            added = monitor.process(source.snapshot(), ctx, allow_chatter=service.state() == "ok")
+            for entry in added:
+                runner.submit(entry, monitor.epoch, ctx, monitor.recent_captions(entry["id"]))
         except Exception:  # noqa: BLE001 - never let a bad tick kill the loop
             log.error("Event detection error:\n%s", traceback.format_exc())
         await asyncio.sleep(0.1)
@@ -250,6 +253,7 @@ def llm_view() -> dict:
         "base_url": config["llm"].get("base_url", ""),
         "spend_cap_usd": s.cap_usd,
         "timeout_s": s.timeout_s,
+        "chatter": bool(monitor.detector.cfg.chatter),
         "reasoning_effort": str(config["llm"].get("reasoning_effort") or ""),
         "persona": current_persona(),
         "personas": [{"id": k, "label": v["label"]} for k, v in PERSONAS.items()],
@@ -270,7 +274,7 @@ def get_llm():
 @app.post("/api/llm")
 def post_llm(body: dict):
     """Accepts any of: provider, model, base_url, api_key, clear_api_key, spend_cap_usd, timeout_s,
-    reasoning_effort, persona, price_overrides ({model: [input, output]}). The API key is never sent back out."""
+    reasoning_effort, chatter, persona, price_overrides ({model: [input, output]}). The API key is never sent back out."""
     llm = config["llm"]
     try:
         provider = str(body.get("provider", llm["provider"]))
@@ -290,6 +294,10 @@ def post_llm(body: dict):
             if not 0 <= cap <= 10000:
                 raise ValueError("The spend cap must be between 0 and 10000 dollars.")
             llm["spend_cap_usd"] = cap
+        if "chatter" in body:
+            on = bool(body["chatter"])
+            monitor.detector.cfg.chatter = on            # the detectors share this one config object
+            config.setdefault("events", {})["chatter"] = on
         if "timeout_s" in body:
             wait = float(body["timeout_s"])
             if not 2 <= wait <= 60:
@@ -472,6 +480,7 @@ async def ws_endpoint(ws: WebSocket):
                 "log_epoch": seen_epoch,
                 "llm": service.status(krpc_connected()),
                 "voice": voice_status(),
+                "context": source.context(),
             })
             await asyncio.sleep(0.1)  # 10 Hz to the browser
     except (WebSocketDisconnect, RuntimeError):

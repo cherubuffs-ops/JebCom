@@ -56,6 +56,17 @@ class EventConfig:
     crash_g: float = 10.0
     # the vessel snapshot must be missing for this many feeds in a row (~2 s at 10 Hz) to count as lost
     vessel_lost_feeds: int = 20
+    # ---- ambient events (Phase 4.5): milestones, power, g-load, and idle chatter
+    milestones_m: tuple = (10000.0, 25000.0, 50000.0, 100000.0, 250000.0, 500000.0)   # ascending altitudes
+    high_g: float = 4.0                  # a g-load at or above this is announced...
+    high_g_rearm: float = 2.5            # ...and re-armed once it falls below this
+    high_g_gap_s: float = 10.0
+    low_power_pct: float = 20.0          # electric charge below this percent is announced...
+    low_power_rearm_pct: float = 40.0    # ...and re-armed above this
+    chatter: bool = True                 # unprompted remarks in quiet stretches (needs a working AI)
+    chatter_min_s: float = 45.0          # quiet time before a remark: random between min and max
+    chatter_max_s: float = 110.0
+    chatter_pad_max: int = 2             # at most this many remarks while still on the pad
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "EventConfig":
@@ -65,6 +76,12 @@ class EventConfig:
             if key not in known:
                 log.warning("Ignoring unknown events setting %r in config.yaml", key)
                 del d[key]
+        if "milestones_m" in d:
+            try:
+                d["milestones_m"] = tuple(sorted(float(x) for x in d["milestones_m"]))
+            except (TypeError, ValueError):
+                log.warning("Ignoring a bad events.milestones_m in config.yaml")
+                del d["milestones_m"]
         return cls(**d)
 
 
@@ -353,8 +370,10 @@ class MissionMonitor:
     """One detector plus the in-memory mission log. Thread-safe, so API calls (which run in a
     thread pool) and the 10 Hz loop can both touch it. The log is cleared on a new launch."""
 
-    def __init__(self, cfg: Optional[EventConfig] = None):
+    def __init__(self, cfg: Optional[EventConfig] = None, rng=None):
+        from .ambient import AmbientDetector      # imported here: ambient.py imports this module
         self.detector = EventDetector(cfg)
+        self.ambient = AmbientDetector(self.detector.cfg, rng, met_fn=self.detector._met)
         self._lock = threading.Lock()
         self.entries: list = []
         self.epoch = 0
@@ -366,12 +385,18 @@ class MissionMonitor:
         self.epoch += 1
         self.rev += 1
 
-    def process(self, tel: Optional[Telemetry]) -> list:
+    def process(self, tel: Optional[Telemetry], ctx: Optional[dict] = None, allow_chatter: bool = True) -> list:
+        """Feed one snapshot (and the mission briefing, if there is one). Returns the new log entries."""
         with self._lock:
             before = self.detector.resets
             events = self.detector.feed(tel)
             if self.detector.resets != before:
                 self._clear_log()
+                self.ambient.reset()
+            det = self.detector
+            events = events + self.ambient.feed(
+                tel, ctx, in_flight=det.liftoff_done and not det.over, over=det.over,
+                other_events=events, allow_chatter=allow_chatter)
             added = []
             for ev in events:
                 d = ev.to_dict()
@@ -401,7 +426,14 @@ class MissionMonitor:
         """Mock restart, scenario change, mode change: forget the flight and empty the log."""
         with self._lock:
             self.detector.reset()
+            self.ambient.reset()
             self._clear_log()
+
+    def recent_captions(self, before_id: int, n: int = 5) -> tuple:
+        """Captions of the last few log entries before `before_id` (what just happened), for the AI."""
+        with self._lock:
+            older = [e["caption"] for e in self.entries if e["id"] < before_id and e["type"] != "chatter"]
+        return tuple(older[-n:])
 
     def read(self, seen_epoch: Optional[int], last_rev: int) -> tuple:
         """(epoch, rev, entries that are new or changed since `last_rev`).

@@ -210,7 +210,21 @@ let logEpoch = null;     // changes when the server starts a new flight (log cle
 const EVENT_CLASS = {
   liftoff: "ok", orbit_achieved: "ok", max_q: "warn", low_fuel: "warn", tumble: "warn",
   reentry: "warn", crash: "bad",
+  pad_intro: "ok", target_set: "ok", target_changed: "ok", soi_change: "ok", altitude_milestone: "ok",
+  apoapsis_clear: "ok", docked: "ok", escape: "ok", low_power: "warn", high_g: "warn", crew_change: "warn",
+  chatter: "chat",
 };
+function updateBrief(c) {
+  // One line that shows what mission control currently knows (from the mission briefing).
+  if (!c || !c.vessel_name) { set("briefLine", ""); return; }
+  const bits = [c.vessel_name];
+  if (c.mass_t != null) bits.push(c.mass_t + " t");
+  if (c.length_m != null) bits.push(c.length_m + " m long");
+  bits.push(c.crew && c.crew.length ? "crew: " + c.crew.map((m) => m.name + " (" + m.role.toLowerCase() + ")").join(", ") : "unmanned");
+  if (c.target_name) bits.push("target: " + c.target_name);
+  if (c.electric_pct != null) bits.push("power " + Math.round(c.electric_pct) + "%");
+  set("briefLine", "Mission control sees: " + bits.join(" \u00B7 "));
+}
 function fmtMet(met) {
   if (dash(met)) return "T-  --:--";
   const s = Math.max(0, Math.floor(met));
@@ -373,6 +387,7 @@ function renderLlm() {
   $("llmBase").value = llm.base_url || "";
   $("llmCap").value = llm.spend_cap_usd;
   $("llmWait").value = llm.timeout_s;
+  $("chatterToggle").checked = !!llm.chatter;
   $("llmThink").value = llm.reasoning_effort || "";
   $("llmKey").value = "";
   $("persona").innerHTML = llm.personas.map((p) => `<option value="${p.id}">${p.label}</option>`).join("");
@@ -432,6 +447,10 @@ $("btnModels").onclick = async () => {
   const data = await apiLlm("/api/llm/models", null, "GET");
   if (data) { llmFetchedModels = data.models; syncProviderRows(); $("llmMsg").textContent = `Found ${data.models.length} models. Click the Model box to pick one.`; }
 };
+$("chatterToggle").onchange = async (e) => {
+  const data = await apiLlm("/api/llm", { chatter: e.target.checked });
+  if (data) { llm = data; applyLlmStatus(llm.status); }
+};
 $("persona").onchange = async () => {
   const data = await apiLlm("/api/llm", { persona: $("persona").value });
   if (data) { llm = data; applyLlmStatus(llm.status); }
@@ -459,6 +478,7 @@ function connectWs() {
     updateLog(msg);
     applyLlmStatus(msg.llm);
     applyVoiceStatus(msg.voice);
+    updateBrief(msg.context);
     if (voice && msg.voice) voice.muted = msg.voice.muted;
     updateBadge(); updateReadouts();
     syncControls();

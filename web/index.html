@@ -80,6 +80,33 @@
         <div class="log-empty">No events yet. Liftoff, max-Q, staging and the rest appear here as they happen.</div>
       </div>
       <p id="briefLine" class="hint"></p>
+      <div class="row">
+        <button id="btnEndFlight" class="btn">End flight</button>
+        <span id="endMsg" class="hint"></span>
+      </div>
+    </section>
+
+    <!-- Debrief (Phase 5) -->
+    <section class="panel debrief">
+      <h2>Mission Debrief</h2>
+      <div id="debriefCard" class="debrief-card" hidden>
+        <div class="deb-head">
+          <b id="debVerdict" class="deb-verdict"></b>
+          <span id="debSub" class="hint"></span>
+        </div>
+        <p id="debText" class="deb-text"></p>
+        <div id="debStats" class="deb-stats mono"></div>
+        <div id="debMoments" class="deb-moments mono"></div>
+        <div class="row">
+          <button id="btnDebReplay" class="btn">Play it again</button>
+          <button id="btnDebClose" class="btn">Close</button>
+          <span id="debMeta" class="hint"></span>
+        </div>
+      </div>
+      <p id="debEmpty" class="hint">When a flight ends (landing, splashdown, crash, crew lost, a stable orbit held for a minute, or End flight) the debrief appears here and is saved in the missions folder.</p>
+      <h3 class="deb-list-title">Past flights</h3>
+      <div id="pastFlights" class="past-flights"><span class="hint">No saved flights yet.</span></div>
+      <p id="debMsg" class="hint"></p>
     </section>
 
     <!-- Settings -->

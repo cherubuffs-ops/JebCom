@@ -67,6 +67,8 @@ class EventConfig:
     chatter_min_s: float = 45.0          # quiet time before a remark: random between min and max
     chatter_max_s: float = 110.0
     chatter_pad_max: int = 2             # at most this many remarks while still on the pad
+    # ---- debrief (Phase 5): how long a stable orbit must hold before the flight counts as finished
+    debrief_orbit_hold_s: float = 60.0
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "EventConfig":

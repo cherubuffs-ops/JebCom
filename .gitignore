@@ -3,5 +3,6 @@ __pycache__/
 config.yaml
 voices/
 data/
+missions/
 *.pyc
 .pytest_cache/

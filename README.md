@@ -1,6 +1,6 @@
 # JebCom
 
-An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 4 of 6, plus a mission-briefing upgrade: telemetry dashboard, mock mode, flight event detection, AI-written radio lines that know the crew and ship, and a spoken radio voice.)
+An AI flight director for Kerbal Space Program 1. (Work in progress: Phase 5 of 6, plus a mission-briefing upgrade: telemetry dashboard, mock mode, flight event detection, AI-written radio lines that know the crew and ship, a spoken radio voice, and a spoken debrief after each flight.)
 
 ![JebCom dashboard screenshot placeholder](web/screenshot.png)
 
@@ -43,6 +43,14 @@ Every event is spoken: the AI's radio line if there is one, otherwise the plain 
 - **Words that sound wrong** (for example Kerbin or apoapsis): edit `pronunciations.yaml` in the JebCom folder. Write the word the way it should sound. Changes apply on the next spoken line, no restart needed.
 - Callouts are spoken one at a time and never overlap. If many events arrive at once, the oldest waiting ones are dropped, though they are still in the Mission Log.
 - AllTalk is an optional extra voice engine, used only if it is already running on port 7851. It has not been tested.
+
+## The debrief
+When a flight ends, mission control gives a short spoken debrief (about 20 to 40 seconds) and shows it as a card under the dashboard: a verdict such as "Textbook ascent" or "The crew survived, the rocket did not", a few sentences with one or two highlights or mistakes, the key numbers, and the key moments.
+- **When a flight ends:** a landing or splashdown, a crash, everyone aboard lost, a stable orbit held for a minute, or you press **End flight** (in the Mission Log panel). After a hard impact JebCom waits a few seconds before judging the crew: it only says they survived if the ship was still there with its crew counted. If the ship vanished, the debrief says the crew status is unknown. Only one debrief is made per flight.
+- **Only real data:** the debrief uses the crew names, the ship, the key moments and the peaks JebCom measured itself (highest altitude, top speed, highest g-load, Max Q, apoapsis and periapsis, fuel and delta-v left, flight time). The AI's text goes through the same number, unit and name checks as the radio lines, and is tried a second time if it fails.
+- **No AI?** With no key, a reached spend cap, an AI that is offline, or a reply that fails the checks, you get a plain debrief built from the numbers, and the card says why. It is spoken the same way. It costs nothing.
+- **Saved:** every flight is saved in the `missions` folder as a dated `.json` file (the full log plus the debrief) and a `.md` file you can open and read. **Past flights** on the dashboard lists them; click one to open it, and **Play it again** speaks it. The `missions` folder is not uploaded to GitHub.
+- A flight that ends in orbit on a world with no atmosphere (for example the Mun) is not detected as "in orbit"; press **End flight** there.
 
 ## kRPC 0.8.0 gotcha
 Connect over TCP/IP on port 50000. Port 50001 is WebSockets, not a stream port. Old kRPC tutorials (0.7 and earlier) are wrong about this.

@@ -63,3 +63,4 @@ events:
   chatter_min_s: 45.0          # a remark comes after a quiet stretch somewhere between these two
   chatter_max_s: 110.0
   chatter_pad_max: 2           # at most this many remarks while still on the pad
+  debrief_orbit_hold_s: 60.0   # a stable orbit held this long ends the flight and starts the debrief

@@ -463,19 +463,99 @@ $("btnPriceSave").onclick = async () => {
   if (data) { llm = data; renderPrices(); applyLlmStatus(llm.status); $("llmMsg").textContent = `Price saved for ${name}.`; }
 };
 
+// ---------------------------------------------------------------- debrief (Phase 5)
+let shownDebrief = null;     // the debrief on the card (live or an old flight)
+function statSpan(label, value) {
+  const s = document.createElement("span"); s.append(label + " ");
+  const b = document.createElement("b"); b.textContent = value; s.appendChild(b); return s;
+}
+function renderDebrief(d) {
+  shownDebrief = d;
+  const card = $("debriefCard");
+  if (!d) { card.hidden = true; $("debEmpty").hidden = false; return; }
+  $("debEmpty").hidden = true; card.hidden = false;
+  if (d.status === "pending") {
+    set("debVerdict", "Preparing the debrief...");
+    $("debVerdict").className = "deb-verdict";
+    set("debSub", d.vessel + " \u00B7 " + d.outcome_label);
+    set("debText", ""); $("debStats").textContent = ""; $("debMoments").textContent = ""; set("debMeta", "");
+    $("btnDebReplay").disabled = true;
+    return;
+  }
+  const p = d.packet, n = p.numbers, deb = d.debrief;
+  $("btnDebReplay").disabled = false;
+  const bad = ["crashed", "vessel_lost", "crew_lost"].includes(p.outcome) || p.crew_status === "lost";
+  $("debVerdict").className = "deb-verdict " + (bad ? "bad" : (["orbit", "landed", "splashed"].includes(p.outcome) ? "good" : ""));
+  set("debVerdict", deb.verdict);
+  const crew = p.crew.length ? " \u00B7 crew: " + p.crew.map((c) => c.name).join(", ") : " \u00B7 unmanned";
+  set("debSub", p.vessel + " \u00B7 " + p.outcome_label + " at " + p.body + crew);
+  set("debText", deb.text);
+  const st = $("debStats"); st.textContent = "";
+  const mins = Math.floor(n.flight_time_s / 60), secs = n.flight_time_s % 60;
+  st.append(statSpan("TIME", mins + "m " + String(secs).padStart(2, "0") + "s"),
+            statSpan("MAX ALT", n.max_altitude_km + " km"),
+            statSpan("MAX SPEED", n.max_speed_ms + " m/s"),
+            statSpan("MAX G", n.max_g));
+  if (n.max_q_kpa != null) st.append(statSpan("MAX Q", n.max_q_kpa + " kPa"));
+  if (n.orbit_apoapsis_km != null) st.append(statSpan("ORBIT", n.orbit_apoapsis_km + " x " + n.orbit_periapsis_km + " km"));
+  else if (n.max_apoapsis_km != null) st.append(statSpan("APOAPSIS", n.max_apoapsis_km + " km"));
+  if (n.fuel_pct != null) st.append(statSpan("FUEL LEFT", n.fuel_pct + "%"));
+  if (n.delta_v_ms != null) st.append(statSpan("DELTA-V LEFT", n.delta_v_ms + " m/s"));
+  $("debMoments").textContent = p.moments.map((m) => fmtMet(m.t_s) + " " + m.caption).join("   |   ");
+  const src = deb.source === "ai" ? "Written by " + deb.model + (deb.cost_usd > 0 ? " \u00B7 $" + deb.cost_usd.toFixed(5) : " \u00B7 free") : "Plain debrief" + (deb.note ? " \u00B7 " + deb.note : "");
+  set("debMeta", "About " + d.seconds + " s spoken \u00B7 " + src + (d.id ? " \u00B7 saved as missions/" + d.id : ""));
+}
+async function loadPast() {
+  try {
+    const data = await (await fetch("/api/debriefs")).json();
+    const box = $("pastFlights"); box.textContent = "";
+    if (!data.flights.length) { const s = document.createElement("span"); s.className = "hint"; s.textContent = "No saved flights yet."; box.appendChild(s); return; }
+    for (const f of data.flights) {
+      const b = document.createElement("button"); b.className = "past-row"; b.type = "button";
+      for (const [cls, txt] of [["when", f.saved_at], ["ves", f.vessel], ["ver", f.verdict + " (" + f.outcome_label + ")"]]) {
+        const s = document.createElement("span"); s.className = cls; s.textContent = txt; b.appendChild(s);
+      }
+      b.onclick = async () => {
+        const res = await fetch("/api/debriefs/" + encodeURIComponent(f.id));
+        const d = await res.json();
+        if (!res.ok) { set("debMsg", d.error || "Could not open that flight."); return; }
+        set("debMsg", ""); renderDebrief(d);
+        $("debriefCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+      box.appendChild(b);
+    }
+  } catch (e) { /* the server will answer next time */ }
+}
+$("btnEndFlight").onclick = async () => {
+  const res = await fetch("/api/debrief/end", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const data = await res.json();
+  set("endMsg", res.ok ? "Ending the flight..." : data.error);
+  if (res.ok) setTimeout(() => set("endMsg", ""), 3000);
+};
+$("btnDebReplay").onclick = async () => {
+  const body = shownDebrief && shownDebrief.id ? { id: shownDebrief.id } : {};
+  const res = await fetch("/api/debrief/replay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  set("debMsg", res.ok ? "" : (await res.json()).error);
+};
+$("btnDebClose").onclick = () => renderDebrief(null);
+
 // ---------------------------------------------------------------- websocket
 let wsWasOpen = false;
 function connectWs() {
   const ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onopen = () => {
     // The server was restarted while this page stayed open: pick up its settings again.
-    if (wsWasOpen) { loadSettings(); loadLlm(); loadVoice(); }
+    if (wsWasOpen) { loadSettings(); loadLlm(); loadVoice(); loadPast(); }
     wsWasOpen = true;
   };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     status = msg.status; tel = msg.telemetry;
     updateLog(msg);
+    if ("debrief" in msg) {
+      renderDebrief(msg.debrief);
+      if (msg.debrief && msg.debrief.status === "ready") loadPast();
+    }
     applyLlmStatus(msg.llm);
     applyVoiceStatus(msg.voice);
     updateBrief(msg.context);
@@ -535,4 +615,4 @@ $("btnReconnect").onclick = () => api("/api/reconnect");
 
 // ---------------------------------------------------------------- main loop
 function frame() { drawNavball(); drawTape(); requestAnimationFrame(frame); }
-loadSettings().then(() => { loadLlm(); loadVoice(); connectWs(); frame(); });
+loadSettings().then(() => { loadLlm(); loadVoice(); loadPast(); connectWs(); frame(); });

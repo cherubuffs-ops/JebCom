@@ -17,7 +17,7 @@ import re
 import threading
 import urllib.request
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
@@ -328,14 +328,14 @@ def unknown_names(line: str, known_text: str) -> list:
 
 
 def validate_line(text: str, caption: str, numbers: dict, facts: Optional[list] = None,
-                  known_text: str = "") -> tuple:
+                  known_text: str = "", max_words: int = MAX_WORDS) -> tuple:
     """(ok, cleaned_text, reason). A line is discarded if it has a number that is not in the data, or a
     name or place that is not in the data. `facts` is [(number, scalable)] from the briefing;
     `known_text` is the text names may come from (briefing, recent events)."""
     line = clean_line(text)
     if not line:
         return False, "", "the model sent an empty reply"
-    if len(line.split()) > MAX_WORDS:
+    if len(line.split()) > max_words:
         return False, line, "the reply was too long for a radio call"
     allowed = _flatten(numbers or {}) + _text_numbers(caption or "") + [_norm_fact(f) for f in (facts or [])]
     bad = []
@@ -561,8 +561,50 @@ class CalloutService:
         return CalloutResult("ok", text=line, model=s.model, cost_usd=cost,
                              prompt_tokens=pt, completion_tokens=ct)
 
-    def _complete(self, client, s: LlmSettings, messages: list):
-        kwargs = {"model": s.model, "messages": messages, s.token_param: MAX_TOKENS}
+    def raw_call(self, messages: list, max_tokens: int, min_timeout: float = 0.0) -> tuple:
+        """One plain chat call (used by the Phase 5 debrief) with the same key, price table, spend cap and
+        billing as `call`. Returns (result, reply text): result.status is "ok" when a reply came back
+        (the text is NOT checked here), otherwise a reason (cap, no_key, error...) and an empty text."""
+        s = self.settings()
+        pre = self.precheck()
+        if pre is not None:
+            return pre, ""
+        rates = self.rates(s)
+        prompt_chars = sum(len(m["content"]) for m in messages)
+        if not s.local and not self.ledger.allow(s.cap_usd, rates, prompt_chars, max_tokens):
+            return CalloutResult("cap", model=s.model), ""
+        if min_timeout and s.timeout_s < min_timeout:
+            s = replace(s, timeout_s=min_timeout)
+        try:
+            client = self.client_factory(s)
+            resp = self._complete(client, s, messages, max_tokens)
+        except Exception as exc:  # noqa: BLE001
+            name = type(exc).__name__
+            log.warning("AI call failed: %s: %s", name, redact(exc, s.api_key))
+            self.last_error = friendly_error(exc, s)
+            if name == "APIConnectionError" and s.local:
+                self.local_reachable = False
+            return CalloutResult("error", model=s.model, note=self.last_error), ""
+        usage = getattr(resp, "usage", None)
+        pt = getattr(usage, "prompt_tokens", None)
+        ct = getattr(usage, "completion_tokens", None)
+        if pt is None or ct is None:
+            pt, ct = prompt_chars // 4, max_tokens
+        else:
+            total = getattr(usage, "total_tokens", None)
+            if isinstance(total, (int, float)) and total - pt > ct:
+                ct = int(total - pt)
+        cost = 0.0 if s.local else self.ledger.add(rates, pt, ct)
+        self.last_error = ""
+        self.local_reachable = True if s.local else self.local_reachable
+        try:
+            content = resp.choices[0].message.content
+        except (AttributeError, IndexError, TypeError):
+            content = ""
+        return CalloutResult("ok", model=s.model, cost_usd=cost, prompt_tokens=pt, completion_tokens=ct), content or ""
+
+    def _complete(self, client, s: LlmSettings, messages: list, max_tokens: int = MAX_TOKENS):
+        kwargs = {"model": s.model, "messages": messages, s.token_param: max_tokens}
         if s.reasoning_effort:
             kwargs["extra_body"] = {"reasoning_effort": s.reasoning_effort}
         try:
@@ -574,7 +616,7 @@ class CalloutService:
             other = "max_tokens" if s.token_param == "max_completion_tokens" else "max_completion_tokens"
             if type(exc).__name__ == "BadRequestError" and (s.token_param in text or other in text):
                 kwargs.pop(s.token_param)
-                kwargs[other] = MAX_TOKENS
+                kwargs[other] = max_tokens
                 return client.chat.completions.create(**kwargs)
             raise
 

@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, REASONING_EFFORTS, CalloutRunner, CalloutService,
                        Transcript, friendly_error)
+from .debrief import DebriefManager, DebriefRunner, MissionStore, speech_seconds, spoken_debrief
 from .events import EventConfig, MissionMonitor
 from .prices import DISCLAIMER, PRICE_SOURCES, PRICES_CHECKED_ON, SpendLedger
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
@@ -26,6 +27,7 @@ from .tts import (BABBLE_INTERVALS, ENGINE_CLASSES, ENGINE_LABELS, TTS_DEFAULTS,
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
 DATA_DIR = ROOT / "data"
+MISSIONS_DIR = ROOT / "missions"          # one dated .json and .md per finished flight (Phase 5)
 CONFIG_PATH = ROOT / "config.yaml"
 EXAMPLE_PATH = ROOT / "config.example.yaml"
 
@@ -108,6 +110,16 @@ synth_manager = SynthManager(tts_cfg)
 speaker = Speaker(VoiceRenderer(synth_manager, tts_cfg, Pronunciations()), WinsoundOutput(DATA_DIR / "audio"), tts_cfg)
 runner = CalloutRunner(monitor, service, transcript, current_persona, on_final=speaker.say)
 
+# ---- Debrief (Phase 5): decides when a flight is over, writes the debrief, saves it under missions/.
+debrief_manager = DebriefManager(monitor.detector.cfg.debrief_orbit_hold_s, monitor.detector.cfg.fallback_atmosphere_m)
+mission_store = MissionStore(MISSIONS_DIR)
+debrief_runner = DebriefRunner(debrief_manager, service, mission_store, current_persona,
+                               lambda: monitor.read(None, 0), speaker.say)
+
+
+def all_entries() -> list:
+    return monitor.read(None, 0)[2]
+
 
 def krpc_connected() -> bool:
     st = source.status()
@@ -122,9 +134,13 @@ async def event_loop() -> None:
         try:
             ctx = source.context()
             # Idle chatter only when the AI is actually working: it is written by the AI or not at all.
-            added = monitor.process(source.snapshot(), ctx, allow_chatter=service.state() == "ok")
+            snap = source.snapshot()
+            added = monitor.process(snap, ctx, allow_chatter=service.state() == "ok")
             for entry in added:
                 runner.submit(entry, monitor.epoch, ctx, monitor.recent_captions(entry["id"]))
+            request = debrief_manager.observe(snap, ctx, added, monitor.epoch, all_entries)
+            if request is not None:
+                debrief_runner.start(request)
         except Exception:  # noqa: BLE001 - never let a bad tick kill the loop
             log.error("Event detection error:\n%s", traceback.format_exc())
         await asyncio.sleep(0.1)
@@ -465,15 +481,72 @@ def test_voice():
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- Debrief (Phase 5)
+
+def debrief_view(rec: dict) -> dict:
+    return {"status": "ready", "id": rec.get("id", ""), "saved_at": rec.get("saved_at", ""),
+            "packet": rec["packet"], "debrief": rec["debrief"],
+            "seconds": round(speech_seconds(spoken_debrief(rec["debrief"])))}
+
+
+@app.get("/api/debriefs")
+def list_debriefs():
+    return {"flights": mission_store.list()}
+
+
+@app.get("/api/debriefs/{flight_id}")
+def get_debrief(flight_id: str):
+    rec = mission_store.get(flight_id)
+    if rec is None:
+        return JSONResponse({"error": "That flight could not be found."}, status_code=404)
+    try:
+        return debrief_view(rec)
+    except (KeyError, TypeError):
+        return JSONResponse({"error": "That flight file is damaged."}, status_code=404)
+
+
+@app.post("/api/debrief/end")
+def end_flight():
+    """The End flight button: debrief the flight now."""
+    try:
+        request = debrief_manager.end_now(all_entries)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    debrief_runner.start(request)
+    return {"ok": True}
+
+
+@app.post("/api/debrief/replay")
+def replay_debrief(body: dict):
+    """Say a debrief again: the one with the given id, otherwise the one on the card."""
+    if tts_cfg()["muted"]:
+        return JSONResponse({"error": "The voice is muted. Press Unmute first."}, status_code=400)
+    if body.get("id"):
+        rec = mission_store.get(str(body["id"]))
+        deb = rec["debrief"] if rec and "debrief" in rec else None
+    else:
+        _, cur = debrief_manager.view()
+        deb = cur["debrief"] if cur and cur.get("status") == "ready" else None
+    if not deb:
+        return JSONResponse({"error": "There is no debrief to play yet."}, status_code=400)
+    speaker.say(spoken_debrief(deb))
+    return {"ok": True}
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
-    seen_epoch, last_rev = None, 0
+    seen_epoch, last_rev, seen_debrief = None, 0, -1
     try:
         while True:
             tel = source.snapshot()
             seen_epoch, last_rev, events = monitor.read(seen_epoch, last_rev)
-            await ws.send_json({
+            drev, dcur = debrief_manager.view()
+            extra = {}
+            if drev != seen_debrief:                  # only when the card changes (or is cleared)
+                seen_debrief = drev
+                extra["debrief"] = dcur
+            await ws.send_json({**extra,
                 "status": source.status(),
                 "telemetry": tel.to_dict() if tel else None,
                 "events": events,

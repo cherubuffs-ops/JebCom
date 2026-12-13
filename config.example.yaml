@@ -31,8 +31,6 @@ tts:
   pitch_semitones: 4        # 0 to 8
   babble: "off"             # off, rare, occasional, chatty (Kerbal mode only)
   muted: false
-autopilot:
-  enabled: false
 # Event detection thresholds. Everything here is optional: delete a line to use the built-in default.
 events:
   generic_gap_s: 3.0           # min seconds between two events of the same type

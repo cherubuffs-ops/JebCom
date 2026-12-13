@@ -92,7 +92,7 @@ def current_persona() -> str:
 # ---- Voice (Phase 4). Kokoro on the CPU by default; see tts.py.
 _tts = config.setdefault("tts", {})
 if "speed" not in _tts:
-    # The Phase 0 example config carried an unused voice (af_sarah). Noah's chosen default is bm_george
+    # The Phase 0 example config carried an unused voice (af_sarah). the chosen default is bm_george
     # at speed 0.9, so move configs that never had the Phase 4 keys over to it once.
     _tts["voice"] = TTS_DEFAULTS["voice"]
 for _k, _v in TTS_DEFAULTS.items():

@@ -60,7 +60,7 @@ MAX_PENDING = 3                  # spoken callouts waiting their turn; older one
 
 
 class EngineError(Exception):
-    """An engine cannot run. The message is plain language for Noah."""
+    """An engine cannot run. The message is plain language for the user."""
 
 
 # ---------------------------------------------------------------- pronunciations

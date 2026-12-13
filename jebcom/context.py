@@ -85,6 +85,10 @@ class MissionContext:
     delta_v: Optional[float] = None           # only when the game says its figures are current
     twr: Optional[float] = None               # max thrust / weight right now
     met_s: Optional[float] = None
+    part_titles: list = field(default_factory=list)       # distinct Part.title values on the ship (cached)
+    science_ready: Optional[int] = None       # experiments that hold data (Experiment.has_data)
+    science_titles: list = field(default_factory=list)
+    target_distance_m: Optional[float] = None # to a targeted vessel (read only)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -135,9 +139,10 @@ def _read_crew(vessel) -> list:
     return crew
 
 
-def read_context(conn, vessel, body) -> MissionContext:
+def read_context(conn, vessel, body, cache: Optional[dict] = None) -> MissionContext:
     """One read of the briefing. `conn` is the kRPC connection, `vessel` the active vessel, `body` the
-    body whose sphere of influence it is in. Never raises."""
+    body whose sphere of influence it is in. `cache` (a dict kept by the caller) lets the part titles be
+    read only when the part count changes. Never raises."""
     sc = conn.space_center
     ctx = MissionContext()
     ctx.vessel_name = _safe(lambda: str(vessel.name), "")
@@ -189,6 +194,31 @@ def read_context(conn, vessel, body) -> MissionContext:
         return round(100.0 * res.amount("ElectricCharge") / mx, 1) if mx > 0 else None
 
     ctx.electric_pct = _safe(electric)
+
+    # Part titles: one call per part, so only when the number of parts changes (staging, docking).
+    cache = cache if cache is not None else {}
+    parts = _safe(lambda: list(vessel.parts.all))
+    if parts is not None:
+        if cache.get("n_parts") != len(parts):
+            titles: list = []
+            for p in parts:
+                t = _safe(lambda: str(p.title), "")
+                if t and t not in titles:
+                    titles.append(t)
+            cache["n_parts"], cache["titles"] = len(parts), titles[:60]
+        ctx.part_titles = list(cache.get("titles", []))
+
+    # Science: how many experiments hold data right now (Parts.experiments, Experiment.has_data / title).
+    exps = _safe(lambda: list(vessel.parts.experiments))
+    if exps is not None:
+        ready = [t for t in (_safe(lambda: str(e.title), "") for e in exps if _safe(lambda: bool(e.has_data), False)) if t]
+        ctx.science_ready, ctx.science_titles = len(ready), ready[:6]
+
+    # Distance to a targeted vessel (Vessel.position in our own frame), for docking awareness.
+    if ctx.target_kind == "vessel" and tv is not None:
+        pos = _safe(lambda: tv.position(vessel.reference_frame))
+        if pos is not None:
+            ctx.target_distance_m = round(sum(float(c) ** 2 for c in pos) ** 0.5, 1)
     # delta-v is only read when the game says it is current (otherwise the call can wait).
     if _safe(lambda: bool(vessel.delta_v_ready), False):
         dv = _safe(lambda: float(vessel.delta_v))
@@ -213,7 +243,9 @@ def mock_context(t: float, scenario: str = "launch") -> dict:
         width_m=2.5, parts=14, engines=3, stages=3, crew_count=2, crew_capacity=3, crew=list(MOCK_CREW),
         launch_site="LaunchPad", biome="Shores" if t < 8 else "", game_mode="career",
         body="Kerbin", gravity=9.81, has_atmosphere=True, atmosphere_km=70.0, radius_km=600.0, moons=2,
-        twr=1.5, met_s=max(0.0, t - 6.0))
+        twr=1.5, met_s=max(0.0, t - 6.0),
+        part_titles=["Mk1-3 Command Pod", "FL-T800 Fuel Tank", "Rockomax X200-32 Fuel Tank",
+                     "Z-200 Rechargeable Battery Pack", "Probodobodyne OKTO"])
     if scenario == "launch":
         if t >= 200:
             ctx.target_kind, ctx.target_name = "body", "Mun"
@@ -298,6 +330,9 @@ def briefing_lines(ctx: Optional[dict], history: tuple = ()) -> list:
         lines.append(f"Delta-v left: {ctx['delta_v']:.0f} m/s")
     if ctx.get("game_mode"):
         lines.append(f"Game mode: {ctx['game_mode']}")
+    if ctx.get("notes"):
+        lines.append("Mission notes from the flight director (background only: mention at most in passing, "
+                     "never recite or restate them, and most lines should not refer to them): " + ctx["notes"])
     if history:
         lines.append("Earlier in this flight: " + " | ".join(history))
     return lines

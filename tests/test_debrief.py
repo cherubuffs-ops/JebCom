@@ -43,9 +43,8 @@ def good_text(p):
     n = p["numbers"]
     return (f"{p['vessel']} reached a stable orbit of {n['orbit_apoapsis_km']} by {n['orbit_periapsis_km']} "
             f"kilometers around {p['body']} with Jebediah Kerman and Bill Kerman aboard. Flight time was "
-            f"{time_text(n['flight_time_s'])}. Peak altitude was {n['max_altitude_km']} kilometers, top speed "
-            f"{n['max_speed_ms']:,} meters per second, and the peak load was {n['max_g']} g. Max Q was "
-            f"{n['max_q_kpa']} kilopascals at {n['max_q_altitude_km']} kilometers. {n['fuel_pct']:g} percent fuel "
+            f"{time_text(n['flight_time_s'])}. Peak altitude was {n['max_altitude_km']} kilometers, and the peak "
+            f"load was {n['max_g']} g. {n['fuel_pct']:g} percent fuel "
             f"remained, which is a thin margin, so plan a little more fuel next time.")
 
 
@@ -179,6 +178,8 @@ def test_a_good_reply_passes_and_bad_ones_are_named():
     bad_name = good_text(p) + " Well done, Gus."
     assert "name that is not in the data" in check_reply(parse_reply(reply(p, bad_name)), p)[3]
     assert "too short" in check_reply(parse_reply(reply(p, "Nice flight, flight.")), p)[3]
+    listy = good_text(p) + " Max Q was 24.5 kilopascals at 5.2 kilometers, top speed 2,310 meters per second."
+    assert "too many numbers" in check_reply(parse_reply(reply(p, listy)), p)[3]
     assert "too long" in check_reply(parse_reply(reply(p, good_text(p) + " word" * 80)), p)[3]
     assert "verdict" in check_reply(parse_reply(reply(p, verdict="Reached 99 kilometers")), p)[3]
     assert "verdict" in check_reply(parse_reply(reply(p, verdict="one two three four five six seven eight nine")), p)[3]

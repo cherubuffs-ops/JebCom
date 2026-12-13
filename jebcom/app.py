@@ -19,6 +19,7 @@ from .callouts import (DEFAULT_PERSONA, PERSONAS, PROVIDERS, REASONING_EFFORTS, 
                        Transcript, friendly_error)
 from .debrief import DebriefManager, DebriefRunner, MissionStore, speech_seconds, spoken_debrief
 from .events import EventConfig, MissionMonitor
+from .stale import MAX_FAST_AGE_S
 from .prices import DISCLAIMER, PRICE_SOURCES, PRICES_CHECKED_ON, SpendLedger
 from .telemetry import MOCK_SCENARIOS, TelemetrySource
 from .tts import (BABBLE_INTERVALS, ENGINE_CLASSES, ENGINE_LABELS, TTS_DEFAULTS, VOICES_DIR, Pronunciations,
@@ -108,17 +109,25 @@ def tts_cfg() -> dict:
 
 synth_manager = SynthManager(tts_cfg)
 speaker = Speaker(VoiceRenderer(synth_manager, tts_cfg, Pronunciations()), WinsoundOutput(DATA_DIR / "audio"), tts_cfg)
-runner = CalloutRunner(monitor, service, transcript, current_persona, on_final=speaker.say)
+runner = CalloutRunner(monitor, service, transcript, current_persona, on_final=speaker.say,
+                       on_final_fast=lambda text: speaker.say(text, max_wait_s=MAX_FAST_AGE_S))
 
 # ---- Debrief (Phase 5): decides when a flight is over, writes the debrief, saves it under missions/.
 debrief_manager = DebriefManager(monitor.detector.cfg.debrief_orbit_hold_s, monitor.detector.cfg.fallback_atmosphere_m)
 mission_store = MissionStore(MISSIONS_DIR)
 debrief_runner = DebriefRunner(debrief_manager, service, mission_store, current_persona,
-                               lambda: monitor.read(None, 0), speaker.say)
+                               lambda: monitor.read(None, 0), speaker.say, lambda: mission_notes())
 
 
 def all_entries() -> list:
     return monitor.read(None, 0)[2]
+
+
+NOTES_MAX = 800
+
+
+def mission_notes() -> str:
+    return str(config.get("mission_notes") or "").strip()
 
 
 def krpc_connected() -> bool:
@@ -133,9 +142,16 @@ async def event_loop() -> None:
     while True:
         try:
             ctx = source.context()
+            notes = mission_notes()
+            if notes:                                  # the player's own background for this mission
+                ctx = dict(ctx or {}, notes=notes)
             # Idle chatter only when the AI is actually working: it is written by the AI or not at all.
             snap = source.snapshot()
             added = monitor.process(snap, ctx, allow_chatter=service.state() == "ok")
+            ended = [e["id"] for e in added if e["type"] in ("crash", "flight_over")]
+            if ended:                    # the flight is over: nothing older may still be spoken over the wreck
+                runner.drop_waiting(min(ended))
+                speaker.clear()
             for entry in added:
                 runner.submit(entry, monitor.epoch, ctx, monitor.recent_captions(entry["id"]))
             request = debrief_manager.observe(snap, ctx, added, monitor.epoch, all_entries)
@@ -479,6 +495,25 @@ def test_voice():
         return JSONResponse({"error": "The voice is muted. Press Unmute first."}, status_code=400)
     speaker.say("Radio check, JebCom. How do you read? Max-Q at 24.5 kPa, 5.2 km.")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- Mission notes
+
+@app.get("/api/notes")
+def get_notes():
+    return {"notes": mission_notes(), "max": NOTES_MAX}
+
+
+@app.post("/api/notes")
+def post_notes(body: dict):
+    """Background the player wants mission control to know, for example "a big satellite, going to Duna to land
+    a rover". Saved in config.yaml; shown to the AI in only a few lines, and to the debrief."""
+    text = " ".join(str(body.get("notes", "")).split())
+    if len(text) > NOTES_MAX:
+        return JSONResponse({"error": f"Keep the notes under {NOTES_MAX} characters."}, status_code=400)
+    config["mission_notes"] = text
+    save_config(config)
+    return {"notes": text, "max": NOTES_MAX}
 
 
 # ---------------------------------------------------------------- Debrief (Phase 5)

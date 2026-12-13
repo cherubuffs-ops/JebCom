@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .callouts import PERSONAS, DEFAULT_PERSONA, validate_line
+from .callouts import DEFAULT_PERSONA, PERSONAS, _digit_numbers, validate_line
 
 log = logging.getLogger("jebcom.debrief")
 
@@ -37,8 +37,9 @@ SENTENCE_GAP_S = 0.35
 
 # Log entries worth telling the story with (the rest, such as chatter and milestones, are noise here).
 MOMENT_TYPES = ("liftoff", "max_q", "staging", "meco", "seco", "orbit_achieved", "leaving_atmosphere", "reentry",
-                "tumble", "high_g", "low_fuel", "low_power", "crew_change", "escape", "docked", "crash",
-                "flight_over")
+                "tumble", "high_g", "crew_change", "escape", "docked", "science_data", "impact_imminent",
+                "crash", "flight_over")
+MAX_NUMBERS = 8             # an AI debrief that quotes more numbers than this is reading out a list
 MAX_MOMENTS = 12
 
 OUTCOME_LABELS = {
@@ -257,12 +258,14 @@ def packet_caption(packet: dict) -> str:
     if "delta_v_ms" in n:
         bits.append(f"Delta-v left {n['delta_v_ms']} m/s.")
     bits += [m["caption"] for m in packet["moments"]]
+    if packet.get("notes"):
+        bits.append(packet["notes"])
     return " ".join(bits)
 
 
 def known_names_text(packet: dict) -> str:
     return " ".join([packet["vessel"], packet["body"], " ".join(c["name"] for c in packet["crew"]),
-                     " ".join(m["caption"] for m in packet["moments"])])
+                     " ".join(m["caption"] for m in packet["moments"]), packet.get("notes", "")])
 
 
 def _moment_time(t: Optional[int]) -> str:
@@ -370,8 +373,13 @@ DEBRIEF_PROMPT = (
     "Reply with JSON only, nothing else: {\"verdict\": \"...\", \"text\": \"...\"}. "
     "verdict: a grade or headline of 2 to 6 words. Examples of the tone only, use one only if it is true: "
     "Textbook ascent, Jeb survived, the rocket did not. "
-    "text: 4 to 7 sentences, 55 to 95 words, to be read aloud in 25 to 40 seconds. Cover how the flight ended, "
-    "the most telling numbers, and one or two specific highlights or mistakes that the facts show. "
+    "text: 3 to 5 sentences, 45 to 80 words, to be read aloud in 20 to 35 seconds. Say how the flight went and "
+    "ended in plain words, then one or two specific highlights or mistakes that the facts show. "
+    "Pick only the 3 or 4 most telling numbers, at most 6 in all. Do not read out the list of key moments, do "
+    "not list every statistic, and do not call out MECO, SECO or other jargon times. "
+    "Sound like a real, slightly dry flight director talking to the crew afterwards: plain and specific, no "
+    "catchphrases, no exclamation marks, no 'everybody stay calm', no forced jokes, no praise words such as "
+    "clean, perfect or flawless unless the facts clearly show it. "
     "American English. Plain text only: no markdown, no emoji, no quotation marks. Write numbers as digits "
     "with their units written out (kilometers, meters per second, kilopascals, percent, g). "
     "Use only the numbers, names and facts given below, written the same way. "
@@ -406,13 +414,17 @@ def packet_for_prompt(packet: dict) -> str:
     lines.append(f"Stagings: {n['stagings']}; tumbles: {n['tumbles']}")
     if "impact_speed_ms" in n:
         lines.append(f"Impact speed: {n['impact_speed_ms']} m/s")
-    lines.append("Key moments:")
+    if packet.get("notes"):
+        lines.append("Mission background from the flight director (do not recite it, and do not say the goal "
+                     "was reached unless the numbers show it): " + packet["notes"])
+    lines.append("Key moments (for your understanding, do not read them out):")
     lines += [f"- {_moment_time(m['t_s'])} {m['caption']}" for m in packet["moments"]]
     return "\n".join(lines)
 
 
 def build_debrief_messages(persona: str, packet: dict) -> list:
     style = PERSONAS.get(persona, PERSONAS[DEFAULT_PERSONA])["style"]
+    style += " For the debrief keep this persona very light: a few words of it at most; the rest is plain speech."
     return [{"role": "system", "content": DEBRIEF_PROMPT + style},
             {"role": "user", "content": "Flight facts (all real):\n" + packet_for_prompt(packet)}]
 
@@ -444,6 +456,8 @@ def check_reply(data: Optional[dict], packet: dict) -> tuple:
         return False, "", "", why
     if len(text.split()) < MIN_WORDS:
         return False, "", "", "the debrief was too short"
+    if len(_digit_numbers(text)) > MAX_NUMBERS:
+        return False, "", "", "the debrief read out too many numbers"
     return True, verdict.rstrip(".!"), text, ""
 
 
@@ -691,9 +705,11 @@ class DebriefRunner:
     """Turns a request into a saved, shown and spoken debrief. `start` runs it on a background thread."""
 
     def __init__(self, manager: DebriefManager, service, store: MissionStore, get_persona: Callable[[], str],
-                 get_entries: Callable[[], tuple], speak: Optional[Callable[[str], object]] = None):
+                 get_entries: Callable[[], tuple], speak: Optional[Callable[[str], object]] = None,
+                 get_notes: Optional[Callable[[], str]] = None):
         self.manager, self.service, self.store = manager, service, store
         self.get_persona, self.get_entries, self.speak = get_persona, get_entries, speak
+        self.get_notes = get_notes
 
     def start(self, request: dict) -> threading.Thread:
         t = threading.Thread(target=self._safe_run, args=(request,), name="jebcom-debrief", daemon=True)
@@ -708,6 +724,9 @@ class DebriefRunner:
 
     def run(self, request: dict) -> dict:
         packet = request["packet"]
+        notes = self.get_notes() if self.get_notes else ""
+        if notes:
+            packet = {**packet, "notes": notes}
         debrief = generate(self.service, self.get_persona(), packet)
         entries = request["entries"]
         epoch, _, latest = self.get_entries()        # radio lines may have arrived since the flight ended

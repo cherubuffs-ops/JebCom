@@ -463,6 +463,20 @@ $("btnPriceSave").onclick = async () => {
   if (data) { llm = data; renderPrices(); applyLlmStatus(llm.status); $("llmMsg").textContent = `Price saved for ${name}.`; }
 };
 
+// ---------------------------------------------------------------- mission notes
+async function loadNotes() {
+  try { $("notesBox").value = (await (await fetch("/api/notes")).json()).notes || ""; } catch (e) { /* later */ }
+}
+async function saveNotes(text) {
+  const res = await fetch("/api/notes", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ notes: text }) });
+  const data = await res.json();
+  if (!res.ok) { set("notesMsg", data.error || "Could not save the notes."); return; }
+  $("notesBox").value = data.notes;
+  set("notesMsg", data.notes ? "Saved. Mission control will use it sparingly." : "Notes cleared.");
+}
+$("btnNotesSave").onclick = () => saveNotes($("notesBox").value);
+$("btnNotesClear").onclick = () => saveNotes("");
+
 // ---------------------------------------------------------------- debrief (Phase 5)
 let shownDebrief = null;     // the debrief on the card (live or an old flight)
 function statSpan(label, value) {
@@ -615,4 +629,4 @@ $("btnReconnect").onclick = () => api("/api/reconnect");
 
 // ---------------------------------------------------------------- main loop
 function frame() { drawNavball(); drawTape(); requestAnimationFrame(frame); }
-loadSettings().then(() => { loadLlm(); loadVoice(); loadPast(); connectWs(); frame(); });
+loadSettings().then(() => { loadLlm(); loadVoice(); loadPast(); loadNotes(); connectWs(); frame(); });

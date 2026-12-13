@@ -381,6 +381,7 @@ class KrpcAdapter:
         self.port = port
         self._on_status = on_status
         self._latest_ctx: Optional[dict] = None
+        self._ctx_cache: dict = {}              # part titles, re-read only when the part count changes
         self._latest: Optional[Telemetry] = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -412,7 +413,7 @@ class KrpcAdapter:
     def _read_context(self, conn, vessel, body) -> None:
         from .context import read_context      # read-only; every field is read on its own, so it never raises
         try:
-            ctx = read_context(conn, vessel, body).to_dict()
+            ctx = read_context(conn, vessel, body, self._ctx_cache).to_dict()
         except Exception:  # noqa: BLE001 - the briefing is a bonus; never let it disturb telemetry
             log.warning("Mission briefing read failed:\n%s", traceback.format_exc())
             return

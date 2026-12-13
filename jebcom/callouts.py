@@ -15,6 +15,7 @@ import logging
 import random
 import re
 import threading
+import time
 import urllib.request
 from collections import deque
 from dataclasses import dataclass, field, replace
@@ -24,6 +25,7 @@ from typing import Callable, Optional
 from urllib.parse import urlparse
 
 from .prices import SpendLedger, merge_prices, rates_for
+from .stale import FAST_NOTE, MAX_FAST_AGE_S, stale_proof
 
 log = logging.getLogger("jebcom.callouts")
 
@@ -31,6 +33,7 @@ RECENT_LINES = 6          # how many of its own recent lines the AI is shown (to
 MAX_TOKENS = 120          # hard ceiling on the reply; also what the spend cap reserves
 MAX_WORDS = 45            # a reply longer than this is not a radio call
 QUEUE_LIMIT = 4           # pending callouts; extra old ones are dropped, never stacked
+NOTES_USE_PROB = 0.2      # how often the player's mission notes are shown to the AI at all (never on fast events)
 
 # ---------------------------------------------------------------- providers
 
@@ -85,6 +88,9 @@ SYSTEM_PROMPT = (
     "Never invent a number, a crew member, a cause, or any other mission fact. "
     "You may use the briefing but you do not have to, and you never recite it. "
     "Vary your wording from call to call and never reuse a recent line. "
+    "Sound like a real, experienced mission controller: plain, specific and a little dry. "
+    "No catchphrases, no forced jokes, no pleasantry at the end of every line, no exclamation marks "
+    "unless it is an emergency, and never repeat a fact the crew has already been told. "
     "If unsure, just restate the caption in a radio voice. "
 )
 
@@ -94,10 +100,12 @@ CHATTER_NOTE = ("(a casual remark in a quiet moment, not an alert and not news: 
 
 _BASE_NUDGES = [
     "Keep it brief and procedural.",
-    "Add one dry, understated joke.",
-    "Sound warm and encouraging.",
-    "Be crisp, like a veteran controller who has seen it all.",
+    "Keep it brief and procedural.",
     "Stay calm and matter-of-fact.",
+    "Stay calm and matter-of-fact.",
+    "Be crisp, like a veteran controller who has seen it all.",
+    "Sound warm and encouraging.",
+    "Add one dry, understated joke, only if it comes naturally.",
 ]
 _TOPIC_NUDGES = {
     "crew": "Make a light-hearted remark about one crew member, using only facts from the briefing.",
@@ -105,12 +113,17 @@ _TOPIC_NUDGES = {
     "vehicle": "Make a passing remark about the size or weight of the vehicle, using only the briefing's numbers.",
     "target": "Remark on the current target.",
     "world": "Remark on the world the ship is at, using only the briefing.",
+    "parts": ("Make a short, dry remark about this part or the company behind it, using only the background "
+              "line given. Add no new facts about it."),
+    "lore": "Mention this fact about the world in a casual way, using only the fact given. Add nothing to it.",
 }
 
 
 def pick_nudge(rng, event: dict, ctx: Optional[dict]) -> str:
     """A random style angle and length for this one call, so consecutive lines do not sound alike."""
     ctx = ctx or {}
+    if event.get("fast"):                       # no room for colour while the ship is moving fast
+        return "Keep it brief and procedural. Use one short sentence."
     crew = ctx.get("crew") or []
     opts = list(_BASE_NUDGES)
     if crew:
@@ -136,7 +149,8 @@ def build_messages(persona: str, event: dict, ctx: Optional[dict] = None, recent
     style = PERSONAS.get(persona, PERSONAS[DEFAULT_PERSONA])["style"]
     numbers = dict(event.get("numbers") or {})
     chatter = event.get("type") == "chatter"
-    parts = [f"Event: {event['type']}" + (f" {CHATTER_NOTE}" if chatter else ""),
+    parts = [f"Event: {event['type']}" + (f" {CHATTER_NOTE}" if chatter else "")
+             + (f" {FAST_NOTE}" if event.get("fast") else ""),
              f"Caption: {event['caption']}"]
     if chatter:
         parts.append(f"Topic: {numbers.get('angle', '')}")
@@ -511,6 +525,8 @@ class CalloutService:
         rates = self.rates(s)
         with self._recent_lock:
             recent = tuple(self.recent)
+        if ctx and ctx.get("notes") and (event.get("fast") or self.rng.random() >= NOTES_USE_PROB):
+            ctx = {k: v for k, v in ctx.items() if k != "notes"}     # the mission notes colour only a few lines
         nudge = pick_nudge(self.rng, event, ctx)
         messages = build_messages(persona, event, ctx, recent, tuple(history), nudge)
         prompt_chars = sum(len(m["content"]) for m in messages)
@@ -710,21 +726,30 @@ class CalloutRunner:
     more pile up the oldest are dropped (their factual caption is already in the log)."""
 
     def __init__(self, monitor, service: CalloutService, transcript: Transcript,
-                 get_persona: Callable[[], str], on_final: Optional[Callable[[str], None]] = None):
+                 get_persona: Callable[[], str], on_final: Optional[Callable[[str], None]] = None,
+                 on_final_fast: Optional[Callable[[str], None]] = None):
         self.monitor = monitor
+        self.on_final_fast = on_final_fast  # same as on_final, but drops the line if it waits too long (fast moments)
         self.service = service
         self.transcript = transcript
         self.get_persona = get_persona
         self.on_final = on_final            # called with the text to speak, once, when a line is final
         self._queue: deque = deque()
         self._wake: Optional[asyncio.Event] = None
+        self._meta: dict = {}               # entry id -> (when it was queued, was it a fast moment)
+        self.floor_id = 0                   # entries below this id are never spoken (the flight ended)
 
     def _finish(self, entry_id: int, epoch: int, result: CalloutResult, caption: str = "",
                 event_type: str = "") -> None:
         spoken = spoken_text(caption, result, event_type)
+        born, fast = self._meta.pop(entry_id, (None, False))
+        if entry_id < self.floor_id:
+            spoken = None                     # the flight ended after this event: it would be talking over a wreck
+        elif fast and born is not None and time.monotonic() - born > MAX_FAST_AGE_S:
+            spoken = None                     # it waited so long that what it describes is long past
         if spoken and self.on_final is not None and epoch == self.monitor.epoch:
             try:
-                self.on_final(spoken)
+                (self.on_final_fast if fast and self.on_final_fast else self.on_final)(spoken)
             except Exception as exc:  # noqa: BLE001 - the voice must never break the log
                 log.warning("Could not hand text to the voice: %s", type(exc).__name__)
         updated = self.monitor.update_callout(entry_id, epoch, result.to_dict())
@@ -739,19 +764,34 @@ class CalloutRunner:
         briefing at this moment and `history` the captions of what just happened, both for the AI."""
         self.transcript.write(epoch, {k: entry[k] for k in ("id", "type", "ts", "met", "caption", "numbers")}
                               | {"kind": "event"})
+        event = stale_proof(entry)           # fast-moving moments are told without stale numbers (stale.py)
+        self._meta[entry["id"]] = (time.monotonic(), bool(entry.get("fast")))
         pre = self.service.precheck()
         if pre is not None:
-            self._finish(entry["id"], epoch, pre, entry["caption"], entry["type"])
+            self._finish(entry["id"], epoch, pre, event["caption"], entry["type"])
             return
         self.monitor.update_callout(entry["id"], epoch, CalloutResult("pending").to_dict())
         while len(self._queue) >= QUEUE_LIMIT:
             old_id, old_epoch, old_event, _, _ = self._queue.popleft()
             self._finish(old_id, old_epoch, CalloutResult("skipped", note="too many events at once"),
                          old_event["caption"], old_event["type"])
-        self._queue.append((entry["id"], epoch, {k: entry[k] for k in ("type", "caption", "numbers")},
-                            ctx, tuple(history)))
+        self._queue.append((entry["id"], epoch, event, ctx, tuple(history)))
         if self._wake is not None:
             self._wake.set()
+
+    def drop_waiting(self, floor_id: int) -> None:
+        """The flight has ended (crash, landing): nothing older than `floor_id` may be spoken any more.
+        Calls still waiting are dropped; one already out with the AI is silenced when it comes back."""
+        self.floor_id = max(self.floor_id, floor_id)
+        keep = deque()
+        while self._queue:
+            item = self._queue.popleft()
+            if item[0] < floor_id:
+                self._finish(item[0], item[1], CalloutResult("skipped", note="the flight was over"),
+                             item[2]["caption"], item[2]["type"])
+            else:
+                keep.append(item)
+        self._queue = keep
 
     async def run(self) -> None:
         self._wake = asyncio.Event()

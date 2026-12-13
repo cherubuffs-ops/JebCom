@@ -188,7 +188,7 @@ def test_docking_and_escape():
 def run_quiet(d, ctx, seconds, start=100.0, step=1.0, **kw):
     out, t = [], start
     while t < start + seconds:
-        out += feed(d, snap(t=t, vertical_speed=0.0, g_force=1.0), ctx, **kw)
+        out += feed(d, snap(t=t, vertical_speed=0.0, g_force=1.0, throttle=0.0), ctx, **kw)
         t += step
     return out
 
@@ -201,7 +201,7 @@ def test_chatter_waits_for_a_quiet_stretch_then_speaks_with_a_real_topic():
     assert len(out) >= 1 and all(e.type == "chatter" for e in out)
     first = out[0]
     assert first.numbers["angle"] in {"crew", "history", "vehicle", "target", "world", "status", "propulsion",
-                                      "time", "power"}
+                                      "time", "power", "parts", "lore"}
     assert first.caption and first.ts >= 140.0
 
 

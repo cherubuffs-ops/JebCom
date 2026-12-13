@@ -1,0 +1,49 @@
+# Little true facts mission control may mention now and then (in quiet moments, never during a burn or a
+# fast climb or descent). You can edit this file while JebCom is running and add your own favourites.
+#
+# kRPC can tell JebCom which parts are on the ship, but not the in-game part descriptions or their
+# manufacturers, so the notes below are kept here. Each one is used at most once per flight. Only the
+# plain facts below are given to the AI; keep each line short and true.
+#
+# parts:   `match` is a list of words; a part whose in-game title contains any of them (any capitals)
+#          can bring up `line`.
+# worlds:  a line for a world, used when it is the current world or the target.
+
+parts:
+  - match: ["rockomax"]
+    line: "Rockomax Conglomerate, the company behind the big fuel tanks, adapters and decouplers"
+  - match: ["kerbodyne"]
+    line: "Kerbodyne, the maker of the really large tanks and the Rhino engine"
+  - match: ["probodobodyne", "okto", "octo", "hecs", "qbe", "stayputnik"]
+    line: "Probodobodyne, the company that builds the probe cores"
+  - match: ["c7 brand", "c7 aerospace"]
+    line: "C7 Aerospace Division, better known for aircraft parts than for rockets"
+  - match: ["stratus"]
+    line: "the Stratus Corporation, which makes the Stratus-V monopropellant tanks"
+  - match: ["battery"]
+    line: "Zaltronic Electronics, the battery maker"
+  - match: ["reaction wheel"]
+    line: "Reaction Systems Ltd., who build the reaction wheels"
+  - match: ["dumpling", "baguette", "doughnut"]
+    line: "external tanks named after food: the Dumpling, the Baguette and the Doughnut"
+  - match: ["thoroughbred", "clydesdale"]
+    line: "solid boosters named after horse breeds, the Thoroughbred and the Clydesdale"
+  - match: ["mammoth"]
+    line: "the Mammoth engine, a cluster of four KS-25 engines in one"
+  - match: ["clamp-o-tron"]
+    line: "a docking port with the name Clamp-O-Tron"
+  - match: ["nerv"]
+    line: "the LV-N Nerv, the atomic rocket motor"
+
+worlds:
+  Kerbin: "Kerbin is home, with two moons, the Mun and Minmus"
+  Mun: "the Mun is the larger of Kerbin's two moons"
+  Minmus: "Minmus is the smaller, farther moon of Kerbin"
+  Duna: "Duna is the dusty red planet, with a moon called Ike"
+  Ike: "Ike is the moon of Duna"
+  Eve: "Eve is the purple planet with a thick atmosphere and strong gravity, and a little moon called Gilly"
+  Gilly: "Gilly is the tiny moon of Eve"
+  Jool: "Jool is the green gas giant, with five moons: Laythe, Vall, Tylo, Bop and Pol"
+  Laythe: "Laythe is the moon of Jool that has an atmosphere and oceans"
+  Moho: "Moho is the planet closest to Kerbol"
+  Eeloo: "Eeloo is the icy dwarf planet far out in the system"

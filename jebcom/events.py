@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import asdict, dataclass, fields
 from typing import Optional
 
+from .stale import is_fast
 from .telemetry import Telemetry
 
 log = logging.getLogger("jebcom.events")
@@ -69,6 +70,11 @@ class EventConfig:
     chatter_pad_max: int = 2             # at most this many remarks while still on the pad
     # ---- debrief (Phase 5): how long a stable orbit must hold before the flight counts as finished
     debrief_orbit_hold_s: float = 60.0
+    # ---- crash awareness: still falling this fast (m/s) this close to the ground (m) means impact is coming
+    impact_vspeed_ms: float = 100.0
+    impact_alt_m: float = 2500.0
+    # ---- docking and science awareness
+    approach_m: float = 2000.0           # closing to within this distance of a targeted vessel is announced
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "EventConfig":
@@ -400,8 +406,10 @@ class MissionMonitor:
                 tel, ctx, in_flight=det.liftoff_done and not det.over, over=det.over,
                 other_events=events, allow_chatter=allow_chatter)
             added = []
+            fast = is_fast(tel)          # moving fast: a spoken line would be stale (see stale.py)
             for ev in events:
                 d = ev.to_dict()
+                d["fast"] = fast
                 d["id"] = self._next_id
                 self._next_id += 1
                 self.rev += 1

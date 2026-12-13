@@ -23,6 +23,11 @@ from typing import Callable, Optional
 
 from .context import crew_line, log_summary
 from .events import IN_FLIGHT, Event, EventConfig, _dist, _km
+from .lore import Lore
+
+
+# While a crash is coming, these are the only ambient lines worth saying.
+_CRITICAL = ("impact_imminent", "high_g", "crew_change")
 
 
 def _clock(seconds: float) -> str:
@@ -32,8 +37,9 @@ def _clock(seconds: float) -> str:
 
 class AmbientDetector:
     def __init__(self, cfg: Optional[EventConfig] = None, rng: Optional[random.Random] = None,
-                 met_fn: Optional[Callable[[float], Optional[float]]] = None):
+                 met_fn: Optional[Callable[[float], Optional[float]]] = None, lore: Optional[Lore] = None):
         self.cfg = cfg or EventConfig()
+        self.lore = lore or Lore()
         self.rng = rng or random.Random()
         self.met_fn = met_fn or (lambda ts: None)
         self.reset()
@@ -54,6 +60,12 @@ class AmbientDetector:
         self.pad_chatter = 0
         self.recent_angles: deque = deque(maxlen=2)
         self._last_emit: dict = {}
+        self.doomed = False                     # falling toward the ground too fast: only critical lines now
+        self.science_n: Optional[int] = None
+        self.approach_armed = True
+        self.angle_last: dict = {}              # chatter angle -> time it was last used
+        self.angle_count: dict = {}             # chatter angle -> times used this flight
+        self.lore_used: set = set()             # lore lines already told this flight
 
     # ---- helpers
     def _emit(self, out: list, etype: str, ts: float, caption: str, numbers: dict, gap: float = 3.0) -> bool:
@@ -76,6 +88,8 @@ class AmbientDetector:
             self._baseline(tel, ctx)
         else:
             self._detect(out, tel, prev, ctx, in_flight)
+            if self.doomed:          # a ship about to hit the ground: nothing but the critical things
+                out[:] = [e for e in out if e.type in _CRITICAL]
         self.prev = tel
         activity = bool(other_events) or bool(out)
         self._maybe_chatter(out, tel, ctx, in_flight, activity, allow_chatter)
@@ -83,6 +97,7 @@ class AmbientDetector:
 
     def _baseline(self, tel, ctx: dict) -> None:
         self.body = tel.body
+        self.science_n = ctx.get("science_ready") if ctx else None       # data already held is not news
         self.milestones_done = {m for m in self.cfg.milestones_m if tel.mean_altitude >= m}
         atm = tel.atmosphere_depth
         self.apo_done = atm > 0 and tel.apoapsis_altitude > atm and tel.situation != "pre_launch"
@@ -185,6 +200,40 @@ class AmbientDetector:
                 self._emit(out, "escape", ts, f"On an escape trajectory from {tel.body}",
                            {"body": tel.body, "speed_ms": round(tel.speed)}, gap=0)
 
+        # crash awareness: still falling hard this close to the ground, on a path that ends underground
+        falling = (tel.situation in ("flying", "sub_orbital") and tel.periapsis_altitude < 0
+                   and tel.vertical_speed <= -cfg.impact_vspeed_ms
+                   and 1.0 < tel.surface_altitude <= cfg.impact_alt_m)
+        if falling and not self.doomed:
+            self.doomed = True
+            self._emit(out, "impact_imminent", ts, f"Impact imminent: descending at {-tel.vertical_speed:.0f} m/s, "
+                       f"{_dist(tel.surface_altitude)} above the ground",
+                       {"descent_ms": round(-tel.vertical_speed), "height_m": round(tel.surface_altitude)}, gap=0)
+        elif self.doomed and (tel.vertical_speed > -40 or tel.situation not in ("flying", "sub_orbital")):
+            self.doomed = False               # a parachute (or an engine) caught it
+
+        # science: experiments that hold data (read about every 2 s)
+        if ctx and ctx.get("science_ready") is not None:
+            n, titles = int(ctx["science_ready"]), ctx.get("science_titles") or []
+            if self.science_n is not None and n > self.science_n:
+                what = ", ".join(titles[:3]) if titles else f"{n} experiments"
+                self._emit(out, "science_data", ts, f"Science data collected: {what}",
+                           {"experiments_with_data": n, "titles": titles[:3]}, gap=0)
+            elif self.science_n is not None and n < self.science_n:
+                self._emit(out, "science_cleared", ts, f"Experiment data cleared (sent, dumped or reset): "
+                           f"{n} still hold data", {"experiments_with_data": n}, gap=0)
+            self.science_n = n
+
+        # docking: closing on a targeted vessel (distance read only)
+        dist = ctx.get("target_distance_m") if ctx else None
+        if dist is not None:
+            if dist <= cfg.approach_m and self.approach_armed:
+                self.approach_armed = False
+                self._emit(out, "close_approach", ts, f"Closing on {ctx.get('target_name', 'the target')}: {dist:.0f} m",
+                           {"target": ctx.get("target_name", ""), "distance_m": round(dist)}, gap=0)
+            elif dist > cfg.approach_m * 2.5:
+                self.approach_armed = True
+
         # electric charge (briefing is read about every 2 s)
         pct = ctx.get("electric_pct") if ctx else None
         if pct is not None:
@@ -249,10 +298,40 @@ class AmbientDetector:
                 a["time"] = (f"Mission time: {_clock(met)}", {"minutes": int(met // 60), "seconds": int(met % 60)})
         if ctx.get("electric_pct") is not None:
             a["power"] = (f"Electric charge: {ctx['electric_pct']:.0f}%", {"electric_pct": round(ctx["electric_pct"])})
+        notes = self.lore.part_notes(ctx.get("part_titles") or [], self.lore_used)
+        if notes:
+            title, line = self.rng.choice(notes)
+            a["parts"] = (f"Part on board: {title}. Background: {line}", {"part": title, "lore": line})
+        world = ctx.get("target_name") if ctx.get("target_kind") == "body" else ctx.get("body")
+        wline = self.lore.world_note(world) if world else None
+        if wline and wline not in self.lore_used:
+            a["lore"] = (f"About {world}: {wline}", {"world": world, "lore": wline})
         return a
 
-    _WEIGHTS = {"crew": 3, "history": 2, "vehicle": 2, "target": 2, "world": 2, "status": 3, "propulsion": 2,
-                "time": 1, "power": 1}
+    # How often a remark on each subject may come back. Nothing the crew already knows is repeated:
+    # the size and weight of the vehicle, for instance, is mentioned once per flight at most.
+    _WEIGHTS = {"crew": 2, "history": 1, "vehicle": 1, "target": 2, "world": 1, "status": 2, "propulsion": 1,
+                "time": 1, "power": 1, "parts": 4, "lore": 3}
+    _COOLDOWN_S = {"crew": 420, "history": 600, "target": 480, "world": 600, "status": 300, "propulsion": 360,
+                   "time": 600, "power": 600, "parts": 240, "lore": 420}
+    _MAX_USES = {"vehicle": 1, "world": 2, "target": 2, "history": 2, "time": 3, "power": 2, "crew": 3}
+
+    def _angle_ready(self, angle: str, ts: float) -> bool:
+        if self.angle_count.get(angle, 0) >= self._MAX_USES.get(angle, 99):
+            return False
+        last = self.angle_last.get(angle)
+        return last is None or ts - last >= self._COOLDOWN_S.get(angle, 300)
+
+    def _calm(self, tel, ctx: dict) -> bool:
+        """A quiet moment for a casual remark: no burn, no spin, no hard g, no fast climb or fall through the
+        air, no crash coming, no docking approach. (Orbiting or drifting slowly is calm.)"""
+        if self.doomed or tel.throttle >= 0.05 or tel.angular_speed >= 0.5 or tel.g_force >= 2.5:
+            return False
+        if (tel.situation in IN_FLIGHT and abs(tel.vertical_speed) >= 60 and tel.atmosphere_depth > 0
+                and tel.mean_altitude < tel.atmosphere_depth):
+            return False
+        dist = ctx.get("target_distance_m")
+        return dist is None or dist >= 5000.0
 
     def _maybe_chatter(self, out: list, tel, ctx: dict, in_flight: bool, activity: bool, allow: bool) -> None:
         cfg, ts = self.cfg, tel.t
@@ -270,7 +349,10 @@ class AmbientDetector:
             return
         if not on_pad and tel.situation not in IN_FLIGHT:
             return
-        angles = self._angles(tel, ctx, on_pad)
+        if not self._calm(tel, ctx):
+            self.next_at = ts + 10.0          # busy: ask again shortly
+            return
+        angles = {k: v for k, v in self._angles(tel, ctx, on_pad).items() if self._angle_ready(k, ts)}
         pool = [k for k in angles if k not in self.recent_angles] or list(angles)
         if not pool:
             self.next_at = ts + 15.0
@@ -278,6 +360,10 @@ class AmbientDetector:
         angle = self.rng.choices(pool, weights=[self._WEIGHTS.get(k, 1) for k in pool])[0]
         caption, numbers = angles[angle]
         numbers = dict(numbers, angle=angle)
+        self.angle_last[angle] = ts
+        self.angle_count[angle] = self.angle_count.get(angle, 0) + 1
+        if "lore" in numbers:
+            self.lore_used.add(numbers["lore"])
         self.recent_angles.append(angle)
         if on_pad:
             self.pad_chatter += 1

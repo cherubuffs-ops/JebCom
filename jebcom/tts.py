@@ -538,8 +538,21 @@ class Speaker:
     def muted(self) -> bool:
         return self._muted
 
-    def say(self, text: str) -> bool:
-        """Queue a callout. False if muted or empty."""
+    def clear(self) -> None:
+        """Forget everything waiting and cut what is playing (the flight ended; nothing else is worth saying).
+        Babble keeps its normal rules afterwards."""
+        with self._cv:
+            self._q.clear()
+            cur = self._current
+            if cur is not None:
+                cur.cancel.set()
+            self._cv.notify_all()
+        if cur is not None:
+            self.output.stop()
+
+    def say(self, text: str, max_wait_s: Optional[float] = None) -> bool:
+        """Queue a callout. False if muted or empty. With `max_wait_s`, a line that is still waiting after
+        that many seconds is dropped instead of spoken (it describes a moment that has long passed)."""
         if not (text or "").strip():
             return False
         cut = False
@@ -548,7 +561,7 @@ class Speaker:
                 return False
             while len(self._q) >= MAX_PENDING:
                 self._q.popleft()
-            self._q.append(text)
+            self._q.append((text, None if max_wait_s is None else self.clock() + max_wait_s))
             cur = self._current
             if cur is not None and cur.kind == "babble":      # a real callout cuts babble immediately
                 cur.cancel.set()
@@ -610,7 +623,9 @@ class Speaker:
                     self._cv.wait(timeout=0.25)
                     continue
                 if self._q:
-                    item = self._q.popleft()
+                    item, deadline = self._q.popleft()
+                    if deadline is not None and self.clock() > deadline:
+                        continue                          # waited too long: skip it
                 elif window is not None and self.clock() >= self._next_babble:
                     babble = True
             if item is not None:

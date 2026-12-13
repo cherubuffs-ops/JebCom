@@ -84,6 +84,16 @@
         <button id="btnEndFlight" class="btn">End flight</button>
         <span id="endMsg" class="hint"></span>
       </div>
+      <div class="notes">
+        <label for="notesBox">Mission notes for mission control (optional)</label>
+        <textarea id="notesBox" rows="3" maxlength="800" spellcheck="true"
+          placeholder="For example: this is a big satellite, we are trying to go to Duna and land a rover."></textarea>
+        <div class="row">
+          <button id="btnNotesSave" class="btn">Save notes</button>
+          <button id="btnNotesClear" class="btn">Clear</button>
+          <span id="notesMsg" class="hint">Background only. Mission control uses it in a few lines and in the debrief, not in every call. Change it for each mission.</span>
+        </div>
+      </div>
     </section>
 
     <!-- Debrief (Phase 5) -->

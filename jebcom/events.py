@@ -75,6 +75,8 @@ class EventConfig:
     impact_alt_m: float = 2500.0
     # ---- docking and science awareness
     approach_m: float = 2000.0           # closing to within this distance of a targeted vessel is announced
+    # ---- another vessel became active (a discarded stage, say): ignored unless it flies on this many snapshots
+    vessel_switch_feeds: int = 30        # about 3 s
 
     @classmethod
     def from_dict(cls, d: Optional[dict]) -> "EventConfig":
@@ -121,6 +123,7 @@ class EventDetector:
     def __init__(self, cfg: Optional[EventConfig] = None):
         self.cfg = cfg or EventConfig()
         self.resets = 0          # counts automatic "new launch" resets; MissionMonitor watches this
+        self.switches = 0        # counts silent re-baselines after another vessel was seen; so does MissionMonitor
         self.reset()
 
     # -- state
@@ -149,6 +152,10 @@ class EventDetector:
         self.tumble_armed = True
         self.recent: deque = deque(maxlen=5)   # (speed, g) of the last few snapshots
         self._last_emit: dict = {}
+        self.primary_name: Optional[str] = None   # the vessel this flight is about (see _other_vessel)
+        self.crew_start: Optional[int] = None
+        self.foreign_feeds = 0                    # snapshots in a row from some other vessel
+        self.ignoring = False                     # True while the current snapshot is from another vessel
 
     # -- helpers
     def _met(self, ts: float) -> Optional[float]:
@@ -182,10 +189,21 @@ class EventDetector:
         return tel.situation == "pre_launch" and prev.situation != "pre_launch" and self.liftoff_done
 
     # -- main entry point
-    def feed(self, tel: Optional[Telemetry]) -> list:
+    def feed(self, tel: Optional[Telemetry], ctx: Optional[dict] = None) -> list:
+        self.ignoring = False
         if tel is None:
             return self._feed_none()
         self._none_feeds = 0
+        if self._other_vessel(tel, ctx):
+            return []
+        if ctx and ctx.get("crew_count") is not None and self.liftoff_done:
+            self.crew_start = max(self.crew_start or 0, int(ctx["crew_count"]))
+        if self.prev is not None and self.liftoff_done and not self.over and self._jumped(tel):
+            self._rebaseline(tel)          # same name but the numbers jumped: not the ship we were following
+            self.ignoring = True
+            return []
+        if self.primary_name is None and self.liftoff_done and tel.vessel_name:
+            self.primary_name = tel.vessel_name
         if self._is_new_launch(tel):
             self._clear()
             self.prev = None
@@ -198,6 +216,55 @@ class EventDetector:
         self.prev = tel
         self.recent.append((tel.speed, tel.g_force))
         return out
+
+    # -- following the right vessel
+    def _jumped(self, tel: Telemetry) -> bool:
+        """Position that no real ship could have moved to since the last snapshot (another vessel)."""
+        p = self.prev
+        if tel.t < p.t - 1.0 or tel.situation == "pre_launch":     # a revert or a return to the pad is a new launch
+            return False
+        dt = max(tel.t - p.t, 0.1)
+        return abs(tel.mean_altitude - p.mean_altitude) > 3000.0 + 2.0 * (p.speed + tel.speed) * dt
+
+    def _rebaseline(self, tel: Telemetry) -> None:
+        """Carry on from this snapshot without announcing anything (the flight itself is unchanged)."""
+        self.prev = tel
+        self.recent.clear()
+        self.recent.append((tel.speed, tel.g_force))
+        self.burn_start = self.cut_since = self.orbit_since = self.tumble_since = None
+        atm = self._atm(tel)
+        self.above_atm = atm > 0 and tel.mean_altitude >= atm
+        self.switches += 1
+
+    def _other_vessel(self, tel: Telemetry, ctx: Optional[dict]) -> bool:
+        """True if this snapshot belongs to some other vessel than the one flown (for example a discarded
+        stage that KSP made the active vessel for a moment), so it must not be read as our ship landing or
+        crashing. Such snapshots are ignored. They are adopted as "the ship" only if the vessel keeps
+        flying for a few seconds and is not debris and not an empty craft after a crewed flight (then the
+        capsule itself became a new vessel). When the original name comes back, we resume silently."""
+        if not self.liftoff_done or self.over or self.primary_name is None or not tel.vessel_name:
+            return False
+        if self.prev is not None and tel.t < self.prev.t - 1.0:    # a revert: the new-launch rule handles it
+            return False
+        if tel.vessel_name == self.primary_name:
+            if self.foreign_feeds:
+                self.foreign_feeds = 0
+                self._rebaseline(tel)       # back on our ship: no events for the gap
+                self.ignoring = True
+                return True
+            return False
+        self.foreign_feeds += 1
+        self.ignoring = True
+        ctx = ctx or {}
+        debris = ctx.get("vessel_type") == "debris" or tel.vessel_name.endswith(" Debris")
+        empty = bool(self.crew_start) and ctx.get("crew_count") == 0
+        if (self.foreign_feeds >= self.cfg.vessel_switch_feeds and tel.situation in IN_FLIGHT
+                and not debris and not empty):
+            log.info("Following %r instead of %r from now on", tel.vessel_name, self.primary_name)
+            self.primary_name = tel.vessel_name
+            self.foreign_feeds = 0
+            self._rebaseline(tel)
+        return True
 
     def _init_from(self, tel: Telemetry) -> None:
         """First snapshot of a flight. If we join a flight already in progress, do not announce
@@ -396,15 +463,19 @@ class MissionMonitor:
     def process(self, tel: Optional[Telemetry], ctx: Optional[dict] = None, allow_chatter: bool = True) -> list:
         """Feed one snapshot (and the mission briefing, if there is one). Returns the new log entries."""
         with self._lock:
-            before = self.detector.resets
-            events = self.detector.feed(tel)
+            before, switched = self.detector.resets, self.detector.switches
+            events = self.detector.feed(tel, ctx)
             if self.detector.resets != before:
                 self._clear_log()
                 self.ambient.reset()
             det = self.detector
-            events = events + self.ambient.feed(
-                tel, ctx, in_flight=det.liftoff_done and not det.over, over=det.over,
-                other_events=events, allow_chatter=allow_chatter)
+            if det.switches != switched:           # another vessel came and went: restart the baselines quietly
+                self.ambient.prev = None
+                self.ambient.doomed = False
+            if not det.ignoring:                   # a snapshot of some other vessel says nothing about this flight
+                events = events + self.ambient.feed(
+                    tel, ctx, in_flight=det.liftoff_done and not det.over, over=det.over,
+                    other_events=events, allow_chatter=allow_chatter)
             added = []
             fast = is_fast(tel)          # moving fast: a spoken line would be stale (see stale.py)
             for ev in events:

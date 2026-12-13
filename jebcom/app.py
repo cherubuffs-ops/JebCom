@@ -154,7 +154,8 @@ async def event_loop() -> None:
                 speaker.clear()
             for entry in added:
                 runner.submit(entry, monitor.epoch, ctx, monitor.recent_captions(entry["id"]))
-            request = debrief_manager.observe(snap, ctx, added, monitor.epoch, all_entries)
+            request = debrief_manager.observe(snap, ctx, added, monitor.epoch, all_entries,
+                                              monitor.detector.primary_name)
             if request is not None:
                 debrief_runner.start(request)
         except Exception:  # noqa: BLE001 - never let a bad tick kill the loop

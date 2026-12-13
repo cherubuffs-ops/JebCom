@@ -144,7 +144,13 @@ class FlightStats:
         if ctx.get("stages"):
             self.stages = int(ctx["stages"])
 
-    def feed(self, tel, ctx: Optional[dict] = None) -> None:
+    def feed(self, tel, ctx: Optional[dict] = None, primary: Optional[str] = None) -> None:
+        """`primary` is the name of the vessel the detector is following; a snapshot (or briefing) of any
+        other vessel, such as a discarded stage, is left out of the flight's numbers."""
+        if primary and tel is not None and tel.vessel_name and tel.vessel_name != primary:
+            return
+        if primary and ctx and ctx.get("vessel_name") and ctx["vessel_name"] != primary:
+            ctx = None
         self._feed_ctx(ctx)
         if tel is None:
             return
@@ -618,11 +624,12 @@ class DebriefManager:
         self.rev += 1
 
     # -- the 10 Hz loop
-    def observe(self, tel, ctx: Optional[dict], added: list, epoch: int, entries_fn: Callable[[], list]) -> Optional[dict]:
+    def observe(self, tel, ctx: Optional[dict], added: list, epoch: int, entries_fn: Callable[[], list],
+                primary: Optional[str] = None) -> Optional[dict]:
         with self._lock:
             if epoch != self.epoch:
                 self._new_epoch(epoch)
-            self.stats.feed(tel, ctx)
+            self.stats.feed(tel, ctx, primary)
             if self.done or not self.stats.started:
                 return None
             crash = lost = over = None
@@ -654,7 +661,8 @@ class DebriefManager:
                 outcome, nums = self.pending["hit"]
                 return self._finish(outcome, nums, "automatic", entries_fn())
             hit = crash or lost or over
-            if hit is None and self.orbit_seen and tel is not None:
+            ours = tel is not None and (not primary or not tel.vessel_name or tel.vessel_name == primary)
+            if hit is None and self.orbit_seen and ours:
                 if tel.situation == "orbiting" and tel.periapsis_altitude > self.stats.orbit_threshold(tel):
                     if self.orbit_since is None:
                         self.orbit_since = tel.t

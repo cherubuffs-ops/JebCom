@@ -2,19 +2,19 @@
 
 # Build Kerbal CapCom, an AI flight director for Kerbal Space Program
 
-You are writing a Windows desktop app for Noah. He is not a coder. He pastes this prompt into Cursor (often running DeepSeek) and cannot debug a vague error. Do the work in small phases. After each phase, STOP, tell him exactly how to test it in plain language, and wait for him to say it worked before starting the next phase. Do not skip ahead. Do not invent features that are not in this prompt.
+You are writing a Windows desktop app for a user who is not a programmer. Do the work in small phases. After each phase, STOP, tell the user exactly how to test it in plain language, and wait for them to say it worked before starting the next phase. Do not skip ahead. Do not invent features that are not in this prompt.
 
-Suggested working name: **Kerbal CapCom** (repo/folder: `KerbalCapCom`, Python package: `capcom`). Informal nickname: CapCom, the NASA radio voice that talks to the crew. Alternate if he prefers something shorter: **FlightCall**. Use Kerbal CapCom unless he already picked the other name. Do not use the bare name "CapCom" as the GitHub repo name — that collides with the video-game company and buries search results.
+Suggested working name: **Kerbal CapCom** (repo/folder: `KerbalCapCom`, Python package: `capcom`). Informal nickname: CapCom, the NASA radio voice that talks to the crew. Alternate if the user prefers something shorter: **FlightCall**. Use Kerbal CapCom unless the user already picked the other name. Do not use the bare name "CapCom" as the GitHub repo name — that collides with the video-game company and buries search results.
 
 ## What the app does
 
 During a Kerbal Space Program 1 flight, the app reads live telemetry from the kRPC mod. A rules layer (plain Python, no LLM) detects events such as liftoff, max-Q, staging, MECO, low fuel, orbit achieved, a tumble, or a crash. A **cheap cloud model** (with a pasted API key and a DistillStudio-style dollar cap) turns each event into a short NASA-style radio callout in a chosen persona (calm flight director, or panicking intern). A local LM Studio or Ollama model stays an option. The callout is spoken aloud with **Kokoro running on the CPU**, through a radio-style effect (band-pass, light static, squelch click, Quindar-style end beep). An optional **Kerbal mode** pitches the voice up and adds Chatterer-style procedural radio babble between calls. A browser dashboard, inspired by KSP's flight-director / navball chrome (not using any official assets), shows live numbers plus a running mission log. After the flight, the app writes a debrief.
 
-This is the same kind of app as DistillStudio: Python, a venv, `setup.bat` / `run.bat`, and a local web UI that opens in the browser. Target machine: Windows 10/11, an NVIDIA **RTX 5070 Ti (16 GB)**. KSP with Noah's 4K texture mods already uses about **13 GB of that 16 GB VRAM**, so the default LLM is cloud-side and all TTS stays on the CPU. LM Studio and Ollama are installed and remain optional. KSP is the Steam edition of **KSP 1** (currently 1.12.5). Do not target KSP 2.
+This is the same kind of app as DistillStudio: Python, a venv, `setup.bat` / `run.bat`, and a local web UI that opens in the browser. Target machine: Windows 10/11, an NVIDIA **RTX 5070 Ti (16 GB)**. KSP with the user's 4K texture mods already uses about **13 GB of that 16 GB VRAM**, so the default LLM is cloud-side and all TTS stays on the CPU. LM Studio and Ollama are installed and remain optional. KSP is the Steam edition of **KSP 1** (currently 1.12.5). Do not target KSP 2.
 
 ## Verified facts (kRPC checked December 5, 2026; voice, fonts, and this revision checked December 6, 2026)
 
-Use these. If a library has moved on when you implement this, check the official docs and tell Noah what changed. Do not silently invent an API.
+Use these. If a library has moved on when you implement this, check the official docs and tell the user what changed. Do not silently invent an API.
 
 ### kRPC (the KSP mod and Python client)
 
@@ -76,10 +76,10 @@ print(altitude())
 
 ### LLM: cloud-first, with a dollar cap (like DistillStudio)
 
-Noah's KSP install with 4K texture mods already uses about 13 GB of 16 GB VRAM. A second local model on the same GPU will stutter or crash the game. **The default is therefore a cheap cloud model**, using an API key he pastes in Settings and a hard dollar cap. Local LM Studio / Ollama is an opt-in alternative, not the default.
+The user's KSP install with 4K texture mods already uses about 13 GB of 16 GB VRAM. A second local model on the same GPU will stutter or crash the game. **The default is therefore a cheap cloud model**, using an API key the user pastes in Settings and a hard dollar cap. Local LM Studio / Ollama is an opt-in alternative, not the default.
 
 - Use the official `openai` Python library against the provider's OpenAI-compatible base URL (OpenAI, DeepSeek, Google Gemini, xAI, Anthropic, etc. — whatever the user picks). Discover models from `GET /v1/models` when the provider supports it, and always allow a text box for the model ID.
-- **Recommended cheap defaults** (offer these as presets). Do not invent prices. Copy the default price table from DistillStudio if that repo is on the machine or at https://github.com/cherubuffs-ops/DistillStudio — look for `DEFAULT_PRICE_TABLE` / `rates_for` in `budget.py` (or the current equivalent). Those numbers were checked against official provider pages on December 5, 2026. If you cannot open that table, seed the same short-context USD-per-1M-token rates below (input / output), which came from that DistillStudio update, and still tell Noah to confirm them:
+- **Recommended cheap defaults** (offer these as presets). Do not invent prices. Copy the default price table from DistillStudio if that repo is on the machine or at https://github.com/cherubuffs-ops/DistillStudio — look for `DEFAULT_PRICE_TABLE` / `rates_for` in `budget.py` (or the current equivalent). Those numbers were checked against official provider pages on December 5, 2026. If you cannot open that table, seed the same short-context USD-per-1M-token rates below (input / output), which came from that DistillStudio update, and still tell the user to confirm them:
   - `deepseek-flash`: 0.30 / 1.20 (DeepSeek peak cache-miss; off-peak is cheaper) — https://api-docs.deepseek.com/quick_start/pricing/
   - `gemini-3.5-flash-lite`: 0.30 / 2.50 — https://ai.google.dev/gemini-api/docs/pricing
   - `gpt-6-luna`: 0.10 / 0.50 — https://developers.openai.com/api/docs/pricing
@@ -96,7 +96,7 @@ Noah's KSP install with 4K texture mods already uses about 13 GB of 16 GB VRAM. 
   client = OpenAI(base_url="http://127.0.0.1:1234/v1", api_key="lm-studio")
   # or base_url="http://127.0.0.1:11434/v1", api_key="ollama"
   ```
-  - A **small 1.5B–3B instruct model is enough**, because the app already passes real numbers and only asks for a short radio line. Ideally Noah can point it at a KSP-topic model he trained in DistillStudio, if that model is loaded in LM Studio or Ollama. Do not suggest loading a 7B+ local model while KSP is running.
+  - A **small 1.5B–3B instruct model is enough**, because the app already passes real numbers and only asks for a short radio line. Ideally the user can point it at a KSP-topic model trained in DistillStudio, if that model is loaded in LM Studio or Ollama. Do not suggest loading a 7B+ local model while KSP is running.
   - **VRAM warning:** if the user selects a local provider while KSP appears to be running (kRPC is connected, or a KSP process is visible), show a persistent, plain-language warning on the dashboard: KSP with 4K textures already uses about 13 of 16 GB of VRAM; a local model may stutter or crash the game; prefer the cloud default, or a tiny 1.5–3B model. Do not block them — warn them.
 - If no key is entered and no local server is up, the dashboard and event log must still work. Show a clear "voice of mission control is offline — events are still being logged" banner, plus a prompt to paste a key or start a local server. Do not crash. The app must not require a key to open the dashboard or to use mock mode.
 
@@ -136,7 +136,7 @@ sf.write("out.wav", samples, sample_rate)
 ```
 
 - Default voice: a clear English voice from the official list, such as `af_sarah` or `am_adam` (see https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md). Make the voice selectable in Settings.
-- `kokoro-onnx` depends on `espeakng-loader`. If phonemizer still cannot find eSpeak on Windows, tell Noah (in the README and in a plain error) to install the eSpeak NG MSI from https://github.com/espeak-ng/espeak-ng/releases and, if needed, set `PHONEMIZER_ESPEAK_LIBRARY` to `C:\Program Files\eSpeak NG\libespeak-ng.dll`. Do not fail silently.
+- `kokoro-onnx` depends on `espeakng-loader`. If phonemizer still cannot find eSpeak on Windows, tell the user (in the README and in a plain error) to install the eSpeak NG MSI from https://github.com/espeak-ng/espeak-ng/releases and, if needed, set `PHONEMIZER_ESPEAK_LIBRARY` to `C:\Program Files\eSpeak NG\libespeak-ng.dll`. Do not fail silently.
 - After synthesis, run the radio (and optional Kerbal) effects in `radio.py` (see below), then play the result. `winsound.PlaySound` is fine for a WAV; `sounddevice` is also acceptable. **Queue all playback.** Real callouts always win: if babble is playing when a callout arrives, cut the babble immediately and play the callout. Callouts never overlap each other.
 - Fallbacks, in this order, behind a Settings dropdown:
   1. **Kokoro ONNX on CPU** (default)
@@ -201,7 +201,7 @@ Put this into the CSS and dashboard from Phase 1. Do not ship a generic dark Boo
 1. **The LLM never reads raw telemetry every tick.** A collector thread (or asyncio task) reads kRPC streams at about 5–10 Hz into a `Telemetry` snapshot. A pure-Python **event detector** compares snapshots and emits typed events. Only those events, plus a compact bag of relevant numbers, go to the LLM. If the LLM is slow, events still appear instantly in the log as a one-line factual caption ("Staging, 42 km, stage 3"), and the spoken/LLM line may follow a second later.
 2. **Rate-limit events.** The same event type must not fire more than once every N seconds (defaults: low-fuel 20s, tumble 10s, generic 3s). Liftoff, max-Q, MECO, and orbit-achieved fire once per flight unless the situation clearly resets (new launch). Keep a small queue; drop or coalesce extras rather than stacking a monologue.
 3. **Callouts are short and grounded.** The LLM gets the event name, the persona, and a JSON payload of real numbers (already rounded). The system prompt must say: one or two sentences, radio style, 8–20 words preferred, never invent a number that was not in the payload, never invent a mission fact, American English, no markdown, no emoji. If the model includes a number that was not provided, discard that line and speak the factual caption instead.
-4. **Mock telemetry mode is required from Phase 1 onward.** If KSP is not running, or the user turns on Mock mode in Settings, the app plays a scripted Kerbin launch (JSON fixture in `fixtures/mock_launch.json`) in real time or at 2x speed, and the rest of the app behaves as if kRPC were connected. This is how Noah tests without launching a rocket. The mock must emit the same `Telemetry` object the kRPC adapter emits.
+4. **Mock telemetry mode is required from Phase 1 onward.** If KSP is not running, or the user turns on Mock mode in Settings, the app plays a scripted Kerbin launch (JSON fixture in `fixtures/mock_launch.json`) in real time or at 2x speed, and the rest of the app behaves as if kRPC were connected. This is how the user tests without launching a rocket. The mock must emit the same `Telemetry` object the kRPC adapter emits.
 5. **Autopilot is Phase 6 only, off by default, behind a toggle that is visually hard to enable by accident.** Until then, the app is listen-only. It must never touch `control`, `auto_pilot`, or staging unless that toggle is on and a confirmation has been clicked.
 6. **Cloud-first for the LLM, local-CPU for voice.** The default path is a cheap cloud model with an API key and a dollar cap. Local LM Studio / Ollama is optional (small 1.5–3B, plus a VRAM warning if KSP is running). TTS, radio DSP, and Kerbal-mode effects always run on the CPU. The dashboard, event log, mock mode, and factual captions must work with no API key and no local LLM. Never send telemetry or callouts to the cloud unless the user has chosen a cloud provider and pasted a key.
 
@@ -254,11 +254,11 @@ KerbalCapCom/
 - Do not send the LLM a raw telemetry tick stream.
 - Do not require a cloud key to open the dashboard, run mock mode, or log events. Do require a key (or a running local server) only for LLM-written callouts.
 - Do not put Kokoro, Piper, or onnxruntime on CUDA / GPU. No `onnxruntime-gpu`, no `kokoro-onnx[gpu]`, no official PyTorch `kokoro` as the default, no `device='cuda'`.
-- Do not add PyTorch, `pedalboard` (GPL), CUDA wheels, Electron, or a bundled browser without a reason written in HANDOFF and Noah's OK.
+- Do not add PyTorch, `pedalboard` (GPL), CUDA wheels, Electron, or a bundled browser without a reason written in HANDOFF and the user's OK.
 - Do not copy KSP or mod assets: no official logo, no Kerbal character art, no game textures, no Chatterer (or other mod) sound files. All radio noise, beeps, and babble are generated in code.
 - Do not write a 2,000-line God file. Keep modules as in the layout above.
 - Do not skip the "stop and tell me how to test this" checkpoint after a phase.
-- If something fails, print a plain-language error that tells Noah what to check (Is KSP in flight? Is the kRPC TCP/IP server green on port 50000? Is an API key pasted, or is a local server started? Did setup download the Kokoro model?). Never dump a raw stack trace as the only message. Log the traceback to a file in `data/`.
+- If something fails, print a plain-language error that tells the user what to check (Is KSP in flight? Is the kRPC TCP/IP server green on port 50000? Is an API key pasted, or is a local server started? Did setup download the Kokoro model?). Never dump a raw stack trace as the only message. Log the traceback to a file in `data/`.
 - Ask before deleting files. Do not force-push or rewrite git history.
 - No telemetry, keys, voice models, or mission logs in git.
 
@@ -314,13 +314,13 @@ The script must:
 
 Do not start the web UI in this phase beyond a stub if you need it for later.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
-1. Install kRPC in KSP with CKAN (search `kRPC`) or by copying `GameData` from the 0.8.0 zip. Details are in `setup_notes.md` if he has it, otherwise summarize in your report.
+1. Install kRPC in KSP with CKAN (search `kRPC`) or by copying `GameData` from the 0.8.0 zip. Details are in `setup_notes.md` if it exists, otherwise summarize in your report.
 2. Launch KSP, load a save, put a ship on the pad or in flight. Confirm the kRPC window is up and the TCP/IP server is green on port 50000.
 3. Double-click `setup.bat`, then run `.\.venv\Scripts\python.exe tools\krpc_ping.py`.
-4. He should see the vessel name and a changing (or at least sensible) altitude. If he is sitting on the pad, altitude will be nearly constant — that still counts.
-5. Wait for him to confirm before Phase 1.
+4. The user should see the vessel name and a changing (or at least sensible) altitude. If the ship is sitting on the pad, altitude will be nearly constant — that still counts.
+5. Wait for the user to confirm before Phase 1.
 
 ---
 
@@ -332,11 +332,11 @@ Do not start the web UI in this phase beyond a stub if you need it for later.
 - If kRPC disconnects mid-flight, show Disconnected and try to reconnect without killing the UI.
 - Unit test: loading the mock fixture produces a sequence of valid `Telemetry` objects.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
-1. With KSP closed, double-click `run.bat`. The browser should open, Mock mode should be selectable (and default if kRPC is down), and he should watch altitude, speed, and apoapsis move through a fake launch. The page should already look like a dark KSP-inspired instrument panel (navball, staging stack, altimeter tape), not a plain settings form.
+1. With KSP closed, double-click `run.bat`. The browser should open, Mock mode should be selectable (and default if kRPC is down), and the user should watch altitude, speed, and apoapsis move through a fake launch. The page should already look like a dark KSP-inspired instrument panel (navball, staging stack, altimeter tape), not a plain settings form.
 2. Then start KSP, put a ship on the pad, switch the UI to kRPC, and confirm the real vessel name and altitude appear, and that the gauges follow the real ship.
-3. Wait for him to confirm before Phase 2.
+3. Wait for the user to confirm before Phase 2.
 
 ---
 
@@ -345,12 +345,12 @@ Do not start the web UI in this phase beyond a stub if you need it for later.
 - Implement `events.py` with the events listed above. No LLM yet. Push each event into the mission log on the dashboard as the factual caption (e.g. "Max-Q — 12.3 kPa at 8.4 km").
 - pytest coverage for each event type using the mock fixture and small synthetic snapshot pairs. All tests must pass.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
 1. Run the tests: `.\.venv\Scripts\python.exe -m pytest -q`.
 2. Run the mock launch in the UI and confirm the log shows liftoff, max-Q, staging, MECO, and orbit (or crash) at the right-looking moments, not a flood of duplicates.
 3. Optional: try a real launch in KSP and see whether staging and liftoff fire once.
-4. Wait for him to confirm before Phase 3.
+4. Wait for the user to confirm before Phase 3.
 
 ---
 
@@ -362,14 +362,14 @@ Do not start the web UI in this phase beyond a stub if you need it for later.
 - Keep a mission transcript in memory (and write it under `data/missions/` as JSONL as you go).
 - If the user switches to LM Studio or Ollama while kRPC is connected (or KSP is running), show the VRAM warning described above.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
 1. With no key and no local server, run mock mode. The log should fill with factual captions, a clear "LLM offline" banner, and no crash.
-2. In Settings, pick a cheap cloud preset, paste an API key, set a small cap (for example $0.10 or $1.00). Run mock mode. He should see short radio-style lines after events, using the same numbers as the caption, and a spend total that goes up.
+2. In Settings, pick a cheap cloud preset, paste an API key, set a small cap (for example $0.10 or $1.00). Run mock mode. The user should see short radio-style lines after events, using the same numbers as the caption, and a spend total that goes up.
 3. Lower the cap so the next call would exceed it (or temporarily set it just above the amount already spent) and confirm new events log captions only, with a "spend cap reached" message — no further billed calls.
 4. Flip the persona and run mock again; the tone should change, the numbers should not.
-5. Optional: switch to LM Studio or Ollama with a small 1.5–3B model (a DistillStudio KSP model is ideal if he has one loaded). Confirm callouts still work. If KSP / kRPC is connected at the same time, confirm the VRAM warning is visible.
-6. Wait for him to confirm before Phase 4.
+5. Optional: switch to LM Studio or Ollama with a small 1.5–3B model (a DistillStudio KSP model is ideal if one is loaded). Confirm callouts still work. If KSP / kRPC is connected at the same time, confirm the VRAM warning is visible.
+6. Wait for the user to confirm before Phase 4.
 
 ---
 
@@ -377,20 +377,20 @@ Do not start the web UI in this phase beyond a stub if you need it for later.
 
 This is the phase for Kokoro, the radio FX, and Kerbal mode. Do not skip the radio effect or ship it "later."
 
-- Implement `tts.py` with **Kokoro ONNX on CPU** as the default, Piper and SAPI as fallbacks, optional AllTalk, a mute button, and a playback queue. Speak the LLM line if it passed validation, otherwise the factual caption. If the Kokoro model files are missing, fall back to Piper or SAPI and tell him how to re-run setup. Confirm (in HANDOFF or a startup log line) that onnxruntime is using `CPUExecutionProvider`, not CUDA.
+- Implement `tts.py` with **Kokoro ONNX on CPU** as the default, Piper and SAPI as fallbacks, optional AllTalk, a mute button, and a playback queue. Speak the LLM line if it passed validation, otherwise the factual caption. If the Kokoro model files are missing, fall back to Piper or SAPI and tell the user how to re-run setup. Confirm (in HANDOFF or a startup log line) that onnxruntime is using `CPUExecutionProvider`, not CUDA.
 - Implement `radio.py`:
   - Radio effect always available and **on by default**: squelch/click, band-pass, light static/crackle, Quindar-style end beep, all generated with numpy/scipy, no audio files. Static-amount slider. A toggle to hear the dry voice.
   - **Kerbal mode** toggle (off by default): `librosa.effects.pitch_shift` on real callouts, default +4 semitones (slider 0–8), duration preserved. Between callouts, procedural Chatterer-style babble (Kokoro/TTS speaking nonsense syllables, pitched higher and faster) plus synthesized chirps/beeps, with a babble-frequency slider and random timing. Babble never talks over a real callout; a callout cuts babble immediately. Mute silences everything. **No Chatterer or KSP sound files.**
 - Unit tests: DSP on a short tone; pitch-shifted callout length matches the input (within a few samples); a simulated "babble playing + callout arrives" case stops the babble.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
-1. Unmute, radio effect on (the default), Kerbal mode off. Run mock mode. He should hear a short radio-like call at liftoff, max-Q, staging, etc.: a click at the start, slightly thin/radio voice, light static, a beep at the end — and no speech pile-up.
+1. Unmute, radio effect on (the default), Kerbal mode off. Run mock mode. The user should hear a short radio-like call at liftoff, max-Q, staging, etc.: a click at the start, slightly thin/radio voice, light static, a beep at the end — and no speech pile-up.
 2. Toggle the radio effect off and hear a dry, clean voice; toggle it back on. Move the static slider and confirm the noise floor changes.
-3. Turn **Kerbal mode** on. Callouts should sound higher (about 3–5 semitones) but not rushed. Between calls he should hear occasional pitched-up gibberish and little chirps/beeps. Start a mock launch and confirm babble ducks or stops the instant a real callout plays, and that the callout is still understandable. Change the pitch and babble sliders and hear the difference.
+3. Turn **Kerbal mode** on. Callouts should sound higher (about 3–5 semitones) but not rushed. Between calls the user should hear occasional pitched-up gibberish and little chirps/beeps. Start a mock launch and confirm babble ducks or stops the instant a real callout plays, and that the callout is still understandable. Change the pitch and babble sliders and hear the difference.
 4. Mute — complete silence, including babble. Unmute again.
 5. In Settings, switch to Windows SAPI (or Piper) and confirm the radio effect still applies (it will sound more robotic — that is fine).
-6. Wait for him to confirm before Phase 5.
+6. Wait for the user to confirm before Phase 5.
 
 ---
 
@@ -400,11 +400,11 @@ This is the phase for Kokoro, the radio FX, and Kerbal mode. Do not skip the rad
 - Write a debrief to the UI and to `data/missions/<timestamp>_debrief.md`: mission title (vessel + body + outcome), timeline of events, peak altitude, peak Q, peak G, whether orbit was achieved, and a short LLM summary of the transcript (same grounding rule: no invented numbers). If the LLM is offline, write the timeline without a prose summary.
 - A simple list of past missions on the dashboard, clickable.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
 1. Run mock mode to the end (orbit and, if you included it, a crash fixture). Click debrief if it does not open on its own. Confirm the summary matches the log (same altitudes, no mystery facts).
 2. Confirm a markdown or text file appeared under `data/missions/`.
-3. Wait for him to confirm before Phase 6. If he wants to stop here, polish the README and HANDOFF and call it v0.1.0. Phase 6 is optional.
+3. Wait for the user to confirm before Phase 6. If the user wants to stop here, polish the README and HANDOFF and call it v0.1.0. Phase 6 is optional.
 
 ---
 
@@ -412,9 +412,9 @@ This is the phase for Kokoro, the radio FX, and Kerbal mode. Do not skip the rad
 
 Only after Phase 5 is signed off.
 
-- Follow the official tutorial: https://krpc.github.io/krpc/0.8.0/tutorials/launch-into-orbit.html — a gravity turn from about 250 m to 45 km, then circularize at a configurable target apoapsis (default 80–100 km, not a copy-paste of 150 km if he wants a cheaper first orbit; make it configurable). Adapt stage numbers; do **not** hard-code the AeroEquus stage indices as the only path. Prefer generic rules: stage when the current stage's burnable fuel is nearly gone and `available_thrust` drops, or when the player has armed a "use next stage when thrust falls" option.
+- Follow the official tutorial: https://krpc.github.io/krpc/0.8.0/tutorials/launch-into-orbit.html — a gravity turn from about 250 m to 45 km, then circularize at a configurable target apoapsis (default 80–100 km, not a copy-paste of 150 km if the user wants a cheaper first orbit; make it configurable). Adapt stage numbers; do **not** hard-code the AeroEquus stage indices as the only path. Prefer generic rules: stage when the current stage's burnable fuel is nearly gone and `available_thrust` drops, or when the player has armed a "use next stage when thrust falls" option.
 - Safety limits (hard-coded defaults, shown in the UI):
-  - Autopilot is off until he enables a toggle and clicks a "Start launch guidance" confirm button.
+  - Autopilot is off until the user enables a toggle and clicks a "Start launch guidance" confirm button.
   - A big red **Abort** / kill switch: throttle 0, hold SAS, stop the guidance loop immediately.
   - Do not run autopilot in mock mode (or run it against a simulated vessel only, never against a real connection that is not confirmed).
   - If the vessel tumbles past a threshold, or altitude is decreasing early in ascent, abort guidance and announce it.
@@ -423,10 +423,10 @@ Only after Phase 5 is signed off.
 - Callouts should still fire during an autopilot launch.
 - Document clearly in the README: this can wreck a rocket; use a cheap disposable craft first; quicksave first.
 
-**STOP and tell Noah how to test this:**
+**STOP and tell the user how to test this:**
 
 1. Quicksave on the pad with a simple two- or three-stage orbital rocket (a stock craft is fine).
-2. Enable the toggle, allow staging if he wants, click start, hands off the keyboard except for Abort.
+2. Enable the toggle, allow staging if the user wants, click start, hands off the keyboard except for Abort.
 3. Watch whether it pitches over, stages sanely, and reaches a stable orbit — or click Abort and confirm the engines cut.
 4. If it fails, do not silently "tweak until it works" across twenty attempts. Stop, explain what the telemetry showed, and propose one change.
 
@@ -436,7 +436,7 @@ Only after Phase 5 is signed off.
 
 Write both, and keep them truthful as you go (update at the end of each phase, not with features you have not built).
 
-**README.md** is for Noah and for strangers who find the repo:
+**README.md** is for the user and for strangers who find the repo:
 
 - One-line description, what it does, a screenshot placeholder (`web/screenshot.png`) with alt text, and a "you need" list: Windows, KSP 1.12.5 on Steam, the kRPC 0.8.0 mod (CKAN), **Python 3.12**, and (for spoken AI callouts) a cheap cloud API key with a dollar cap, or optionally a small local model in LM Studio / Ollama. The dashboard, mock mode, and factual log work without a key. Voice models are downloaded by `setup.bat` and run on the CPU.
 - One-click setup: install kRPC, run `setup.bat`, run `run.bat`, paste a key (or start a small local model), start a flight. How to use mock mode first.
@@ -460,4 +460,4 @@ Write both, and keep them truthful as you go (update at the end of each phase, n
 
 ## When you are completely done
 
-Give Noah a short report: what was built, how to run it, what you tested, anything that is unfinished, and the next thing he should try in KSP. Do not claim a real KSP launch was tested if you only ran mock mode.
+Give the user a short report: what was built, how to run it, what you tested, anything that is unfinished, and the next thing to try in KSP. Do not claim a real KSP launch was tested if you only ran mock mode.

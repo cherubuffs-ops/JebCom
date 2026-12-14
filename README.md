@@ -1,5 +1,7 @@
 # JebCom
 
+![JebCom in action: a rocket climbing in KSP while mission control talks through the flight](docs/demo.gif)
+
 An AI flight director for Kerbal Space Program 1. JebCom listens to your flight through the kRPC mod and talks to you like mission control: short radio calls for liftoff, max-Q, staging, engine cutoff, orbit, reentry and trouble, a few casual remarks in the quiet moments, and a spoken debrief when the flight ends.
 
 - **Read-only.** JebCom only reads from the game. It never touches the controls, staging, throttle or targets.
@@ -18,6 +20,8 @@ Version 0.1.0. It was built for KSP 1.12.5 on Windows and has been flown live, b
 - **Voice** (CPU only): Kokoro, with Piper and the Windows voice as fallbacks. A radio effect (squelch click, thin band, static, end beep), an optional Kerbal mode (higher pitch plus made-up radio chatter and chirps), mute.
 - **Debrief:** a spoken 20 to 40 second summary with a verdict, shown as a card and saved in the `missions` folder.
 - **Mission notes:** background you type for each mission ("a big satellite, going to Duna to land a rover") that mission control uses sparingly.
+
+![The JebCom dashboard: attitude gauge, altitude tape, staging stack and telemetry readouts](docs/dashboard.png)
 
 ## You need
 
@@ -41,6 +45,8 @@ After changing any Python file, close the `run.bat` window and start it again.
 The log writes one plain line per event with the time since liftoff, then the AI's radio line under it when there is one. The lines are written by code, never by an AI. The log clears when you start a new launch. Every threshold (low-fuel percentage, tumble rate, crash speed, milestone altitudes and so on) is listed under `events:` in `config.example.yaml`; copy the ones you want to change into your `config.yaml`.
 
 ## AI radio lines
+
+![The Mission Log with the End flight button and mission notes, and the Voice & AI panel with voice, radio effect, Kerbal mode, provider, key, spend cap and idle chatter settings](docs/voice-and-ai.png)
 
 - **Providers:** DeepSeek (default), Google Gemini, OpenAI, xAI, Anthropic, LM Studio, Ollama, or a custom OpenAI-compatible URL. Each provider keeps its own key, and a key is only ever sent to its own provider. Cheap presets: `deepseek-flash`, `gemini-3.5-flash-lite`, `gpt-6-luna`.
 - **Spend cap:** JebCom stops calling when the next call could pass your cap, and the running total survives restarts (**Reset spend** starts a new budget). A cloud model that is not in the price table is never called until you enter its price.
@@ -76,6 +82,8 @@ Every event is spoken: the AI's radio line if there is one, otherwise the plain 
 ## The debrief
 
 When a flight ends, mission control gives a short spoken debrief and shows it as a card under the dashboard: a verdict such as "Textbook ascent" or "The crew survived, the rocket did not", a few sentences with one or two highlights or mistakes, the key numbers and key moments.
+
+![The debrief card after an orbital flight: verdict, spoken text, stats and key moments, with Play it again and Close buttons](docs/debrief.png)
 
 - **When a flight ends:** a landing or splashdown, a crash, everyone aboard lost, a stable orbit held for a minute, or the **End flight** button. After a hard impact JebCom waits a few seconds before judging the crew: it only says they survived if the ship was still there with its crew counted. If the ship vanished, the debrief says the crew status is unknown. One debrief per flight.
 - **Only real data:** crew names, the ship, key moments and the peaks JebCom measured itself (highest altitude, top speed, highest g-load, Max Q, apoapsis and periapsis, fuel and delta-v left, flight time). The AI's text goes through the same number, unit and name checks as the radio lines and gets a second try if it fails. A reply that reads out more than eight numbers is rejected.

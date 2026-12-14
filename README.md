@@ -123,6 +123,10 @@ Connect over TCP/IP on port 50000. Port 50001 is WebSockets, not a stream port, 
 
 Tests: `.\.venv\Scripts\python.exe -m pytest -q` (the suite includes real voice synthesis, which skips itself if the model files are missing). Architecture, design decisions and the kRPC pitfalls found along the way are in [`HANDOFF.md`](HANDOFF.md).
 
+## License
+
+JebCom is released under the [MIT License](LICENSE). The bundled fonts keep their own SIL Open Font License 1.1 (texts in `web/fonts/`), and the voice models that `setup.bat` downloads have their own licenses (Kokoro: Apache 2.0).
+
 ## Fan project
 
 JebCom is a fan project, not affiliated with, endorsed by, or sponsored by Private Division, Take-Two Interactive, or Squad. Kerbal Space Program is their trademark. No official logos, Kerbal art, game textures or sounds are used. The gauges are drawn from scratch and all radio noise is generated in code.
